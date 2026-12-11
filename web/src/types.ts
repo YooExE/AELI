@@ -1,0 +1,152 @@
+export type OrbState = "idle" | "listening" | "thinking" | "analysing" | "speaking" | "executing" | "error";
+
+export interface Access {
+  weather: boolean;
+  web: boolean;
+  apps: boolean;
+  media: boolean;
+  volume: boolean;
+  files: boolean;
+  screen: boolean;
+  keyboard: boolean;
+  messages: boolean;
+}
+
+export interface Settings {
+  responseStyle: "brief" | "conversational" | "detailed";
+  voiceName: string;
+  voiceRate: number;
+  voicePitch: number;
+  wakeWord: string;
+  continuousMode: boolean;
+  voiceActivation: boolean;
+  memoryEnabled: boolean;
+  autospeak: boolean;
+  voiceInterruption: boolean;
+  autoListening: boolean;
+  confirmSensitive: boolean;
+  addressAs: string;
+  location: string;
+  creator: string;
+  access: Access;
+}
+
+export interface Provider {
+  provider: string;
+  model: string;
+  configured: boolean;
+  baseUrl: string;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  platform: string;
+  status: "online" | "offline" | "revoked";
+  capabilities: Record<string, unknown>;
+  lastSeen: number | null;
+}
+
+export interface Memory {
+  id: string;
+  category: string;
+  content: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RoutineStep {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export interface Routine {
+  id: string;
+  name: string;
+  description: string;
+  steps: RoutineStep[];
+  enabled: boolean;
+  created_at: number;
+}
+
+export interface ModuleItem {
+  id: string;
+  module: string;
+  kind: string;
+  title: string;
+  detail: string;
+  status: string;
+  due_at: number | null;
+  updated_at: number;
+}
+
+export interface Reminder {
+  id: string;
+  text: string;
+  due_at: number | null;
+  done: number;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor: string;
+  action: string;
+  detail: string;
+  status: string;
+  created_at: number;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  updated_at: number;
+  count: number;
+}
+
+export interface StoredMessage {
+  id: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  meta: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface ToolCallView {
+  name: string;
+  ok: boolean;
+  summary: string;
+  data?: unknown;
+}
+
+export interface PendingAction {
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  summary: string;
+  risk: string;
+}
+
+export interface TurnMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  tools?: ToolCallView[];
+  streaming?: boolean;
+  error?: boolean;
+}
+
+export interface Bootstrap {
+  owner: string;
+  settings: Settings;
+  provider: Provider;
+  devices: Device[];
+  pending: PendingAction[];
+  conversations: Conversation[];
+  memories: Memory[];
+  routines: Routine[];
+  reminders: Reminder[];
+  moduleItems: ModuleItem[];
+  audit: AuditEntry[];
+  capabilities: { desktopTools: string[] };
+}

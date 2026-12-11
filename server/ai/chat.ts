@@ -1,0 +1,177 @@
+import { appendMessage, ensureConversation, recentMessages, updateMessage } from "../conversations.ts";
+import { getSettings } from "../settings.ts";
+import { TOOLS, executeTool, localCommand, toolsForLlm } from "../tools.ts";
+import { addPending } from "../actions.ts";
+import { audit } from "../audit.ts";
+import { onlineDesktop } from "../devices/hub.ts";
+import { analysisPrompt, needsAnalysis, systemPrompt } from "./persona.ts";
+import { complete, providerInfo, streamChat, type ChatMessage } from "./provider.ts";
+
+export type TurnEvent =
+  | { type: "meta"; conversationId: string; messageId: string }
+  | { type: "state"; state: "thinking" | "executing" | "analysing" }
+  | { type: "token"; text: string }
+  | { type: "tool"; name: string; ok: boolean; summary: string; data?: unknown }
+  | { type: "confirm"; action: { id: string; tool: string; summary: string; args: Record<string, unknown> } }
+  | { type: "done"; messageId: string; text: string }
+  | { type: "error"; message: string };
+
+const MAX_TOOL_ROUNDS = 5;
+
+export async function* runTurn(input: {
+  conversationId?: string | null;
+  text: string;
+  actor?: string;
+}): AsyncGenerator<TurnEvent> {
+  const settings = getSettings();
+  const conversationId = ensureConversation(input.conversationId);
+  appendMessage(conversationId, "user", input.text);
+  const assistantId = appendMessage(conversationId, "assistant", "", { streaming: true });
+  yield { type: "meta", conversationId, messageId: assistantId };
+
+  const info = providerInfo();
+  const desktopAvailable = onlineDesktop() !== null;
+
+  if (!info.configured) {
+    yield* offlineTurn(conversationId, assistantId, input.text);
+    return;
+  }
+
+  const history: ChatMessage[] = [
+    { role: "system", content: systemPrompt(settings) },
+    ...recentMessages(conversationId, 18)
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .filter((m) => m.id !== assistantId && m.content.trim().length > 0)
+      .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+  ];
+
+  // Real, extra analysis for complex detailed-mode questions. Not a fake delay.
+  // Skip it on the throttled free lane: the limit is one request per wait, so it would block the answer.
+  if (!info.throttled && needsAnalysis(input.text, settings.responseStyle)) {
+    yield { type: "state", state: "analysing" };
+    const analysis = await complete([
+      { role: "system", content: "You are AELI's reasoning module. Be brief, concrete and critical. No filler." },
+      { role: "user", content: analysisPrompt(input.text) },
+    ]);
+    if (analysis.trim()) {
+      history.splice(1, 0, {
+        role: "system",
+        content: `Your private analysis of the current question (do not quote it back; use it to answer well):\n${analysis.trim()}`,
+      });
+    }
+  }
+
+  const tools = toolsForLlm(desktopAvailable);
+  let full = "";
+  const usedTools: Array<{ name: string; ok: boolean; summary: string }> = [];
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    yield { type: "state", state: "thinking" };
+    let assistantText = "";
+    let calls: Array<{ id: string; name: string; arguments: string }> = [];
+    let failed: string | null = null;
+
+    for await (const event of streamChat(history, tools)) {
+      if (event.type === "text") {
+        assistantText += event.delta;
+        full += event.delta;
+        yield { type: "token", text: event.delta };
+      } else if (event.type === "tool_calls") {
+        calls = event.calls;
+      } else if (event.type === "error") {
+        failed = event.message;
+        break;
+      }
+    }
+
+    if (failed) {
+      const message =
+        failed === "no_model"
+          ? "No reasoning model is connected."
+          : `I could not reach the reasoning model. ${failed}`;
+      const note = full.trim() ? "" : message;
+      if (note) {
+        full += note;
+        yield { type: "token", text: note };
+      }
+      audit("aeli", "chat.error", { failed }, "error");
+      break;
+    }
+
+    if (calls.length === 0) break;
+
+    history.push({
+      role: "assistant",
+      content: assistantText || null,
+      tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })),
+    });
+
+    let needsStop = false;
+    for (const call of calls) {
+      const def = TOOLS.find((t) => t.name === call.name);
+      let args: Record<string, unknown> = {};
+      try {
+        args = JSON.parse(call.arguments || "{}") as Record<string, unknown>;
+      } catch {
+        args = {};
+      }
+
+      if (def?.risk === "destructive") {
+        const pending = addPending(call.name, args, `Run ${call.name} on ${String(args.target ?? args.path ?? args.url ?? "the laptop")}`, "destructive");
+        yield { type: "confirm", action: { id: pending.id, tool: pending.tool, summary: pending.summary, args: pending.args } };
+        history.push({ role: "tool", tool_call_id: call.id, content: "Waiting for the owner to confirm. Do not claim it executed." });
+        needsStop = true;
+        continue;
+      }
+
+      yield { type: "state", state: "executing" };
+      const outcome = await executeTool(call.name, args, { confirmed: true });
+      usedTools.push({ name: call.name, ok: outcome.ok, summary: outcome.summary });
+      yield { type: "tool", name: call.name, ok: outcome.ok, summary: outcome.summary, data: outcome.data };
+      history.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify({ ok: outcome.ok, result: outcome.summary, data: outcome.data ?? null }).slice(0, 4000),
+      });
+    }
+
+    if (needsStop) break;
+  }
+
+  if (!full.trim()) {
+    const fallback = usedTools.length
+      ? usedTools.map((t) => t.summary).join(" ")
+      : "I do not have a useful answer for that.";
+    full = fallback;
+    yield { type: "token", text: fallback };
+  }
+
+  audit("aeli", "chat.reply", { conversationId, tools: usedTools.length });
+  updateMessage(assistantId, full, { tools: usedTools });
+  yield { type: "done", messageId: assistantId, text: full };
+}
+
+/** No model connected: run real local actions, and say honestly what cannot be done. */
+async function* offlineTurn(conversationId: string, assistantId: string, text: string): AsyncGenerator<TurnEvent> {
+  yield { type: "state", state: "executing" };
+  let reply = "";
+  let result: Awaited<ReturnType<typeof localCommand>> = null;
+  try {
+    result = await localCommand(text);
+  } catch (err) {
+    reply = `The action failed: ${(err as Error).message}`;
+  }
+
+  if (result) {
+    yield { type: "tool", name: "local_action", ok: result.ok, summary: result.summary, data: result.data };
+    reply = result.summary;
+  } else if (!reply) {
+    reply =
+      "No reasoning model is connected, so I cannot think through that request yet. I can still run device and memory commands. " +
+      "To turn on reasoning, add a model key to the .env file and restart me.";
+  }
+
+  yield { type: "token", text: reply };
+  updateMessage(assistantId, reply, { offline: true, tools: result ? [{ name: "local_action", ok: result.ok, summary: result.summary }] : [] });
+  yield { type: "done", messageId: assistantId, text: reply };
+}

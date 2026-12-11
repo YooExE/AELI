@@ -1,0 +1,29 @@
+{
+  "name": "aeli",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AELI — Artificial Extraordinary Learning Intelligence. Personal AI operating system.",
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "lan": "bun run scripts/dev.ts --lan",
+    "dev:server": "bun run --watch server/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "NODE_ENV=production bun run server/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "companion": "bun run companion/index.ts",
+    "model:check": "bun run scripts/model-check.ts"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "4.3.4",
+    "typescript": "5.7.2",
+    "vite": "6.0.7"
+  }
+}
