@@ -4,7 +4,7 @@ import { TOOLS, executeTool, localCommand, toolsForLlm } from "../tools.ts";
 import { addPending } from "../actions.ts";
 import { audit } from "../audit.ts";
 import { onlineDesktop } from "../devices/hub.ts";
-import { analysisPrompt, needsAnalysis, systemPrompt } from "./persona.ts";
+import { analysisPrompt, needsAnalysis, systemPrompt, timeNote } from "./persona.ts";
 import { complete, providerInfo, streamChat, type ChatMessage } from "./provider.ts";
 
 export type TurnEvent =
@@ -18,41 +18,98 @@ export type TurnEvent =
 
 const MAX_TOOL_ROUNDS = 5;
 
+/** Turns that are running on the server, so Stop can really stop them. */
+const activeTurns = new Map<string, AbortController>();
+
+/** Stop the turn for one conversation. Returns false when nothing was running. */
+export function stopTurn(conversationId: string): boolean {
+  const controller = activeTurns.get(conversationId);
+  if (!controller) return false;
+  controller.abort();
+  return true;
+}
+
 export async function* runTurn(input: {
   conversationId?: string | null;
   text: string;
   actor?: string;
+  /** Aborted when the browser closes the answer stream. */
+  signal?: AbortSignal;
+}): AsyncGenerator<TurnEvent> {
+  const conversationId = ensureConversation(input.conversationId);
+  const local = new AbortController();
+  const onAbort = () => local.abort();
+  input.signal?.addEventListener("abort", onAbort);
+  activeTurns.set(conversationId, local);
+  try {
+    yield* turnBody({ conversationId, text: input.text, stopped: local.signal });
+  } finally {
+    input.signal?.removeEventListener("abort", onAbort);
+    if (activeTurns.get(conversationId) === local) activeTurns.delete(conversationId);
+  }
+}
+
+async function* turnBody(input: {
+  conversationId: string;
+  text: string;
+  stopped: AbortSignal;
 }): AsyncGenerator<TurnEvent> {
   const settings = getSettings();
-  const conversationId = ensureConversation(input.conversationId);
+  const conversationId = input.conversationId;
   appendMessage(conversationId, "user", input.text);
   const assistantId = appendMessage(conversationId, "assistant", "", { streaming: true });
   yield { type: "meta", conversationId, messageId: assistantId };
 
+  const stopped = input.stopped;
+  const finishStopped = (textSoFar: string) => {
+    audit("aeli", "chat.stopped", { conversationId, chars: textSoFar.length });
+    updateMessage(assistantId, textSoFar, { stopped: true, tools: [] });
+  };
+
   const info = providerInfo();
   const desktopAvailable = onlineDesktop() !== null;
+
+  if (stopped.aborted) {
+    finishStopped("");
+    return;
+  }
 
   if (!info.configured) {
     yield* offlineTurn(conversationId, assistantId, input.text);
     return;
   }
 
+  // A long history makes every answer slower, because the model reads all of it
+  // first. Ten turns and a length cap keep the wait short.
   const history: ChatMessage[] = [
     { role: "system", content: systemPrompt(settings) },
-    ...recentMessages(conversationId, 18)
+    ...recentMessages(conversationId, 10)
       .filter((m) => m.role === "user" || m.role === "assistant")
       .filter((m) => m.id !== assistantId && m.content.trim().length > 0)
-      .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+      .map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content.length > 900 ? `${m.content.slice(0, 900)} …` : m.content,
+      })),
   ];
 
+  // Short styles stop the model sooner, so the reply ends sooner.
+  const maxTokens = settings.responseStyle === "brief" ? 400 : settings.responseStyle === "detailed" ? 1600 : 800;
+
+  // Give the model the live time in the last sentence. The system prompt stays
+  // the same, so a local model can reuse its cache and answer fast.
+  const last = history[history.length - 1];
+  if (last && last.role === "user") last.content = `${last.content}\n\n${timeNote()}`;
+
   // Real, extra analysis for complex detailed-mode questions. Not a fake delay.
-  // Skip it on the throttled free lane: the limit is one request per wait, so it would block the answer.
-  if (!info.throttled && needsAnalysis(input.text, settings.responseStyle)) {
+  // Skip it on any free, keyless lane (a second full pass doubles the wait) and on
+  // a local model (a second pass doubles the wait on the CPU). A paid key keeps it.
+  const skipAnalysis = info.throttled || info.keyless || info.local;
+  if (!skipAnalysis && needsAnalysis(input.text, settings.responseStyle)) {
     yield { type: "state", state: "analysing" };
     const analysis = await complete([
       { role: "system", content: "You are AELI's reasoning module. Be brief, concrete and critical. No filler." },
       { role: "user", content: analysisPrompt(input.text) },
-    ]);
+    ], 500, undefined, stopped);
     if (analysis.trim()) {
       history.splice(1, 0, {
         role: "system",
@@ -66,12 +123,16 @@ export async function* runTurn(input: {
   const usedTools: Array<{ name: string; ok: boolean; summary: string }> = [];
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    if (stopped.aborted) {
+      finishStopped(full);
+      return;
+    }
     yield { type: "state", state: "thinking" };
     let assistantText = "";
     let calls: Array<{ id: string; name: string; arguments: string }> = [];
     let failed: string | null = null;
 
-    for await (const event of streamChat(history, tools)) {
+    for await (const event of streamChat(history, tools, undefined, stopped, maxTokens)) {
       if (event.type === "text") {
         assistantText += event.delta;
         full += event.delta;
@@ -82,6 +143,11 @@ export async function* runTurn(input: {
         failed = event.message;
         break;
       }
+    }
+
+    if (stopped.aborted) {
+      finishStopped(full);
+      return;
     }
 
     if (failed) {
@@ -124,6 +190,10 @@ export async function* runTurn(input: {
         continue;
       }
 
+      if (stopped.aborted) {
+        finishStopped(full);
+        return;
+      }
       yield { type: "state", state: "executing" };
       const outcome = await executeTool(call.name, args, { confirmed: true });
       usedTools.push({ name: call.name, ok: outcome.ok, summary: outcome.summary });
@@ -136,6 +206,11 @@ export async function* runTurn(input: {
     }
 
     if (needsStop) break;
+  }
+
+  if (stopped.aborted) {
+    finishStopped(full);
+    return;
   }
 
   if (!full.trim()) {

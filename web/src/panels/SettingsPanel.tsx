@@ -198,7 +198,7 @@ export default function SettingsPanel({ settings, provider, onClose, onChanged, 
             onChange={(e) => update({ voiceInterruption: e.target.checked })}
             style={{ width: 16, accentColor: "#4fe6ff" }}
           />
-          Voice interruption: I can stop a reply by speaking
+          Voice interruption: speak over a reply, or say “stop”, to stop it
         </label>
         <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
           <input
@@ -214,8 +214,9 @@ export default function SettingsPanel({ settings, provider, onClose, onChanged, 
           Noise suppression: {capture.noiseSuppression ? "active" : "off"}. {capture.reason}
         </span>
         <span className="hint">
-          The Stop button and the Escape key always stop the voice. Voice interruption also needs the browser to hear your
-          words clearly, so a loud noise alone does not interrupt her.
+          The Stop button and the Escape key always stop the voice. While AELI speaks, her own voice is ignored, so she cannot
+          answer herself. A short order such as “stop”, “wait” or “be quiet” stops her, and so do clear new words that are not
+          part of her answer.
         </span>
       </div>
 

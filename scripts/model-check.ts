@@ -5,7 +5,7 @@
  *
  * Run: bun run model:check
  */
-import { llmConfig } from "../server/config.ts";
+import { llmConfig, recommendedLocalModel } from "../server/config.ts";
 
 const cfg = llmConfig();
 
@@ -14,13 +14,16 @@ console.log(`  provider: ${cfg.provider}`);
 console.log(`  base url: ${cfg.baseUrl || "(none)"}`);
 console.log(`  model:    ${cfg.model || "(none)"}`);
 console.log(`  key:      ${cfg.apiKey ? "set" : cfg.keyless ? "none needed (free lane)" : "missing"}`);
+console.log(`  local:    ${cfg.local ? `yes (${cfg.baseUrl})` : "no"}`);
+console.log(`  fallback: ${process.env.AELI_LLM_FALLBACK || "(none)"}`);
+console.log(`  this computer fits: ${recommendedLocalModel() || "no local model"}`);
 
 if (!cfg.configured) {
   console.log("");
   console.log("No model is connected. Complete .env, then run this again:");
   if (cfg.provider === "none") {
-    console.log("  AELI_LLM_PROVIDER=openai   (or groq, openrouter, byteplus, ollama, custom)");
-    console.log("  AELI_LLM_MODEL=gpt-4o-mini");
+    console.log("  AELI_LLM_PROVIDER=openjarvis   (local Qwen3.5 on Ollama; or kilo, groq, openrouter, byteplus, openai, custom)");
+    console.log("  AELI_LLM_MODEL=qwen3.5:4b");
   } else {
     console.log(`  AELI_LLM_PROVIDER=${cfg.provider}   (set)`);
     console.log(`  AELI_LLM_BASE_URL=${cfg.baseUrl || "(missing)"}`);

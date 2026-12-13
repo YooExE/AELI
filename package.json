@@ -12,7 +12,8 @@
     "start": "NODE_ENV=production bun run server/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "companion": "bun run companion/index.ts",
-    "model:check": "bun run scripts/model-check.ts"
+    "model:check": "bun run scripts/model-check.ts",
+    "package:win": "bun run scripts/package-windows.ts"
   },
   "dependencies": {
     "react": "18.3.1",

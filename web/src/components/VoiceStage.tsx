@@ -13,6 +13,8 @@ interface Props {
   interim: string;
   heard: string;
   reply: string;
+  /** The reply was read aloud and the voice has stopped, so it fades away. */
+  fadeReply: boolean;
   wakeWord: string;
   pending: PendingAction[];
   toolNote: string | null;
@@ -35,7 +37,7 @@ function hintFor(props: Props): string {
 
 /** Voice-first stage: halo, five activity dots, one caption and an optional pill. */
 export default function VoiceStage(props: Props) {
-  const { state, level, listening, interim, heard, reply, pending, toolNote, toolNoteFading, onActivate, onConfirm } = props;
+  const { state, level, listening, interim, heard, reply, fadeReply, pending, toolNote, toolNoteFading, onActivate, onConfirm } = props;
   const audioState = useAudioState();
   const dotMode =
     state === "listening"
@@ -86,7 +88,7 @@ export default function VoiceStage(props: Props) {
             <p className={`voice-caption heard ${interim ? "live" : ""}`}>{interim || heard}</p>
           )}
           {reply ? (
-            <p className="voice-caption reply" key={reply}>
+            <p className={`voice-caption reply ${fadeReply ? "faded" : ""}`} key={reply}>
               {reply}
             </p>
           ) : (

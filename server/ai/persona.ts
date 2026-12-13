@@ -21,7 +21,6 @@ export function systemPrompt(settings: Settings = getSettings()): string {
     : "- No companion device is paired yet.";
   const routines = listRoutines().filter((r) => r.enabled).map((r) => r.name);
   const provider = providerInfo();
-  const time = new Date().toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" });
   const address = settings.addressAs ? `Address the owner as "${settings.addressAs}".` : "Address the owner directly, without a name unless it feels natural.";
   const creator = settings.creator?.trim() || "Yogesh";
   const access = settings.access;
@@ -66,7 +65,6 @@ Truth rules, absolute:
 - If you have no connected model or no data, say so.
 
 Current context:
-Time: ${time}
 Reasoning model: ${provider.configured ? `${provider.provider} / ${provider.model}` : "NONE CONNECTED (device and memory actions only)"}
 
 Devices:
@@ -81,6 +79,16 @@ ${memoryContext()}
 
 Open tasks and items in the owner's modules:
 ${moduleDigest()}`;
+}
+
+/**
+ * The live time goes at the end of the sentence, not in the system prompt.
+ * A local model caches the prompt prefix: a stable system prompt makes every
+ * later turn fast, and only a changing last line is read again.
+ */
+export function timeNote(): string {
+  const time = new Date().toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" });
+  return `[Current time: ${time}]`;
 }
 
 /** Does this request deserve a separate analysis pass? Real extra compute, not a delay. */

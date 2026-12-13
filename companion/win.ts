@@ -1,8 +1,11 @@
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 
-const PS_DIR = join(import.meta.dir, "ps");
-const SHOT_DIR = join(import.meta.dir, "..", "data", "screenshots");
+// In a packaged build these live next to the executable, not inside it.
+import { BASE_DIR } from "../server/runtime.ts";
+
+const PS_DIR = process.env.AELI_PS_DIR || join(BASE_DIR, "companion", "ps");
+const SHOT_DIR = join(BASE_DIR, "data", "screenshots");
 
 export interface ActionResult {
   ok: boolean;
@@ -80,7 +83,8 @@ export async function openPath(path: unknown): Promise<ActionResult> {
 export async function openUrl(url: unknown): Promise<ActionResult> {
   const u = String(url ?? "").trim();
   if (!/^https?:\/\/[^\s]+$/i.test(u)) return { ok: false, summary: "Only complete http or https links can be opened." };
-  const proc = Bun.spawn(["cmd", "/c", "start", "", u], { stdout: "ignore", stderr: "ignore" });
+  // No command shell, so a link cannot inject a second command.
+  const proc = Bun.spawn(["rundll32.exe", "url.dll,FileProtocolHandler", u], { stdout: "ignore", stderr: "ignore" });
   await proc.exited;
   return proc.exitCode === 0
     ? { ok: true, summary: `Opened ${u} in the browser.`, data: { url: u } }
@@ -112,15 +116,17 @@ export async function setVolume(level: unknown): Promise<ActionResult> {
   const n = Math.round(Number(level));
   if (!Number.isFinite(n) || n < 0 || n > 100) return { ok: false, summary: "Volume must be between 0 and 100." };
   const res = await runScript("volume.ps1", ["-Level", String(n)]);
+  if (!res.ok) return res;
   const data = res.data as { level?: number; muted?: boolean } | undefined;
-  return { ok: res.ok, summary: `Volume is now ${data?.level ?? n} percent.`, data: res.data };
+  return { ok: true, summary: `Volume is now ${data?.level ?? n} percent.`, data: res.data };
 }
 
 export async function muteSystem(muted: unknown): Promise<ActionResult> {
   const want = muted === true || muted === "true";
   const res = await runScript("volume.ps1", ["-Mute", want ? "1" : "0"]);
+  if (!res.ok) return res;
   const data = res.data as { level?: number; muted?: boolean } | undefined;
-  return { ok: res.ok, summary: data?.muted ? "The system is muted." : "Sound is on.", data: res.data };
+  return { ok: true, summary: data?.muted ? "The system is muted." : "Sound is on.", data: res.data };
 }
 
 export async function screenshot(): Promise<ActionResult> {

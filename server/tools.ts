@@ -27,6 +27,7 @@ export const TOOLS: ToolDef[] = [
     description: "Launch an application on the owner's Windows laptop.",
     risk: "sensitive",
     device: "desktop",
+    access: "apps",
     params: { target: { type: "string", description: "Application name, for example 'Visual Studio Code' or 'chrome'.", required: true } },
   },
   {
@@ -34,6 +35,7 @@ export const TOOLS: ToolDef[] = [
     description: "Bring an already running application to the front.",
     risk: "sensitive",
     device: "desktop",
+    access: "apps",
     params: { target: { type: "string", description: "Application or window name.", required: true } },
   },
   {
@@ -41,6 +43,7 @@ export const TOOLS: ToolDef[] = [
     description: "Close a running application. Destructive: needs owner confirmation.",
     risk: "destructive",
     device: "desktop",
+    access: "apps",
     params: { target: { type: "string", description: "Application or window name.", required: true } },
   },
   {
@@ -48,6 +51,7 @@ export const TOOLS: ToolDef[] = [
     description: "Open a folder or file in its default application.",
     risk: "sensitive",
     device: "desktop",
+    access: "files",
     params: { path: { type: "string", description: "Absolute path on the laptop.", required: true } },
   },
   {
@@ -55,6 +59,7 @@ export const TOOLS: ToolDef[] = [
     description: "Open a website in the default browser.",
     risk: "sensitive",
     device: "desktop",
+    access: "apps",
     params: { url: { type: "string", description: "Full http or https URL.", required: true } },
   },
   {
@@ -62,6 +67,7 @@ export const TOOLS: ToolDef[] = [
     description: "Search files on the laptop by name inside permitted folders.",
     risk: "safe",
     device: "desktop",
+    access: "files",
     params: {
       query: { type: "string", description: "File name or part of it.", required: true },
       limit: { type: "number", description: "Maximum results, default 10." },
@@ -72,6 +78,7 @@ export const TOOLS: ToolDef[] = [
     description: "Control media playback on the laptop.",
     risk: "sensitive",
     device: "desktop",
+    access: "media",
     params: { action: { type: "string", description: "One of: play_pause, next, previous, stop.", required: true } },
   },
   {
@@ -79,6 +86,7 @@ export const TOOLS: ToolDef[] = [
     description: "Set the laptop master volume between 0 and 100.",
     risk: "sensitive",
     device: "desktop",
+    access: "volume",
     params: { level: { type: "number", description: "Volume 0-100.", required: true } },
   },
   {
@@ -86,13 +94,15 @@ export const TOOLS: ToolDef[] = [
     description: "Mute or unmute the laptop.",
     risk: "sensitive",
     device: "desktop",
+    access: "volume",
     params: { muted: { type: "boolean", description: "true to mute, false to unmute.", required: true } },
   },
   {
     name: "screenshot",
-    description: "Take a screenshot on the laptop and save it. Sensitive: needs confirmation.",
+    description: "Take a screenshot on the laptop and save it.",
     risk: "sensitive",
     device: "desktop",
+    access: "screen",
     params: {},
   },
   {
@@ -457,41 +467,27 @@ export async function executeTool(
 /** The small deterministic command set used when no LLM is configured. */
 export async function localCommand(text: string): Promise<ToolOutcome | null> {
   const t = text.trim().toLowerCase();
-  const deviceId = onlineDesktop();
 
   const say = /^(stop speaking|be quiet|silence)$/.test(t);
   if (say) return { ok: true, summary: "Stopped.", data: { action: "stop_speaking" } };
 
-  if (/^(mute|mute the system|mute system)$/.test(t)) {
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "mute_system", { muted: true });
-  }
-  if (/^(unmute|unmute the system)$/.test(t)) {
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "mute_system", { muted: false });
-  }
-  const vol = t.match(/^(?:set )?volume (?:to )?(\d{1,3})/
-  );
-  if (vol) {
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "set_volume", { level: Math.min(100, Number(vol[1])) });
-  }
+  // Every device command goes through executeTool, so the owner's Access
+  // switches apply here too.
+  if (/^(mute|mute the system|mute system)$/.test(t)) return executeTool("mute_system", { muted: true });
+  if (/^(unmute|unmute the system)$/.test(t)) return executeTool("mute_system", { muted: false });
+  const vol = t.match(/^(?:set )?volume (?:to )?(\d{1,3})/);
+  if (vol) return executeTool("set_volume", { level: Math.min(100, Number(vol[1])) });
   const open = t.match(/^(?:open|launch|start)\s+(?:my\s+)?(.+)$/);
   if (open) {
     const target = text.trim().slice(text.trim().toLowerCase().indexOf(open[1]));
     if (/^https?:\/\//.test(target) || /\.(com|org|net|io|dev|in)(\/|$)/.test(target)) {
-      if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
       const url = /^https?:\/\//.test(target) ? target : `https://${target}`;
-      return desktopTool(deviceId, "open_url", { url });
+      return executeTool("open_url", { url });
     }
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "open_app", { target });
+    return executeTool("open_app", { target });
   }
   const find = t.match(/^(?:find|search for|look for)\s+(.+)$/);
-  if (find) {
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "search_files", { query: find[1] });
-  }
+  if (find) return executeTool("search_files", { query: find[1] });
   if (/^\S*(weather|forecast|temperature)/.test(t) || /^what is the weather/.test(t)) {
     return weatherReport(undefined, /tomorrow/.test(t) ? "tomorrow" : "today");
   }
@@ -501,10 +497,7 @@ export async function localCommand(text: string): Promise<ToolOutcome | null> {
     const hits = (result.data as { results?: Array<{ title: string; url: string }> } | undefined)?.results ?? [];
     return { ...result, summary: hits.length ? `${result.summary} Top result: ${hits[0].title}.` : result.summary };
   }
-  if (/^take a screenshot$|^screenshot$/.test(t)) {
-    if (!deviceId) return { ok: false, summary: "The Windows companion is not connected. Nothing was executed." };
-    return desktopTool(deviceId, "screenshot", {});
-  }
+  if (/^take a screenshot$|^screenshot$/.test(t)) return executeTool("screenshot", {});
   const remember = text.match(/^(?:remember|please remember|note)\s+(?:that\s+)?(.+)$/i);
   if (remember) return executeTool("save_memory", { category: "preferences", content: remember[1] });
 

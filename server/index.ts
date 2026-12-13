@@ -1,4 +1,4 @@
-import { HOST, IS_PROD, PORT, WEB_DIST, llmConfig } from "./config.ts";
+import { HOST, IS_PROD, PORT, ROOT, WEB_DIST, llmConfig } from "./config.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import {
@@ -27,8 +27,10 @@ import {
 } from "./conversations.ts";
 import { addMemory, deleteMemory, ensureIdentity, listMemories, updateMemory } from "./memory.ts";
 import { getSettings, saveSettings } from "./settings.ts";
-import { runTurn } from "./ai/chat.ts";
+import { runTurn, stopTurn } from "./ai/chat.ts";
+import { IS_PACKAGED } from "./runtime.ts";
 import { providerInfo } from "./ai/provider.ts";
+import { ensureLocalEngine } from "./ai/local-engine.ts";
 import { TOOLS, executeTool } from "./tools.ts";
 import { addPending, listPending, peekPending, takePending } from "./actions.ts";
 import { callDevice, deviceSummary, logDeviceAction, registerSocket, resolveDeviceResult, unregisterSocket, type WsData } from "./devices/hub.ts";
@@ -237,7 +239,16 @@ const server = Bun.serve<WsData>({
       const text = String(input.text ?? "").trim();
       if (!text) return fail("Empty message.");
       if (text.length > 8000) return fail("Message is too long.");
-      return sseStream(runTurn({ conversationId: input.conversationId ?? null, text }));
+      return sseStream(runTurn({ conversationId: input.conversationId ?? null, text, signal: req.signal }));
+    }
+
+    // Stop is a real stop: the turn, and any device action it has not started yet.
+    if (path === "/api/stop" && req.method === "POST") {
+      const input = await body<{ conversationId?: string }>(req);
+      const conversationId = String(input.conversationId ?? "");
+      const stopped = conversationId ? stopTurn(conversationId) : false;
+      if (stopped) audit(owner.username, "chat.stop", { conversationId });
+      return json({ ok: true, stopped });
     }
 
     if (path === "/api/settings" && req.method === "GET") return json(getSettings());
@@ -430,8 +441,8 @@ const server = Bun.serve<WsData>({
 function serveStatic(path: string): Response {
   if (!existsSync(WEB_DIST)) {
     return new Response(
-      IS_PROD
-        ? "The interface build is missing. Run: bun run build"
+      IS_PROD || IS_PACKAGED
+        ? "The interface files are missing. Keep the web folder next to AELI.exe."
         : "AELI API is running. Open the Vite dev server at http://127.0.0.1:5173 (or run bun run dev).",
       { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } },
     );
@@ -443,6 +454,8 @@ function serveStatic(path: string): Response {
   if (existsSync(filePath)) {
     return new Response(file, { headers: { "Cache-Control": rel === "/index.html" ? "no-store" : "public, max-age=31536000, immutable" } });
   }
+  // A missing script or style must be a real 404, not the HTML page.
+  if (path.startsWith("/assets/")) return new Response("Not found", { status: 404 });
   return new Response(Bun.file(join(WEB_DIST, "index.html")), { headers: { "Content-Type": "text/html" } });
 }
 
@@ -456,8 +469,31 @@ if (!ownerExists() && process.env.AELI_OWNER_USERNAME && process.env.AELI_OWNER_
 // AELI must know who created her, from the first start.
 ensureIdentity();
 
+// With a local model, start the engine (Ollama) if it is not running.
+// It is not an error when it is missing: the provider then uses its fallback.
+void ensureLocalEngine().then((up) => {
+  if (!up && llmConfig().local) console.log("  local engine: not running (fallback in use)");
+});
+
 console.log("");
 console.log("  A E L I   core online");
-console.log(`  interface: http://${HOST}:${PORT}`);
+const openHost = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
+console.log(`  interface: http://${openHost}:${PORT}`);
 console.log(`  model:     ${llmConfig().configured ? `${llmConfig().provider} / ${llmConfig().model}` : "not connected (device and memory actions only)"}`);
+console.log(`  folder:    ${ROOT}`);
 console.log("");
+if (IS_PACKAGED) console.log("  Keep this window open. Close it to stop AELI.");
+
+// A packaged app opens the browser by itself, so one double click is enough.
+if (IS_PACKAGED && process.platform === "win32" && process.env.AELI_NO_BROWSER !== "1") {
+  setTimeout(() => {
+    try {
+      Bun.spawn(["cmd", "/c", "start", "", `http://${openHost}:${PORT}`], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+    } catch {
+      /* The owner can open the address by hand. */
+    }
+  }, 900);
+}

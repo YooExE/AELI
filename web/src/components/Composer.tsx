@@ -70,7 +70,7 @@ export default function Composer({
 
   const submit = () => {
     const value = text.trim();
-    if (!value || busy) return;
+    if (!value) return;
     onSend(value);
     setText("");
   };
@@ -143,7 +143,7 @@ export default function Composer({
             </button>
           ) : null}
 
-          <button className="send-btn" onClick={submit} disabled={!text.trim() || busy} aria-label="Send message">
+          <button className="send-btn" onClick={submit} disabled={!text.trim()} aria-label="Send message">
             <IconSend size={15} /> Send
           </button>
         </div>

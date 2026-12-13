@@ -50,17 +50,20 @@ export interface VoiceEngineOptions {
   onError: (message: string) => void;
   onLevel: (level: number) => void;
   onWakeWord: (command: string) => void;
-  /** A finished sentence was dropped because it had no wake word. */
-  onRejected?: (text: string) => void;
   /** The owner said a stop phrase while AELI was speaking. */
   onStopCommand?: () => void;
-  /** Words heard while AELI is speaking. The audio manager decides if they are a real interruption. */
-  onSpeechWhileSpeaking?: (text: string, final: boolean) => void;
+  /** Words from the owner, not from AELI's own voice, heard while she speaks. */
+  onInterruption?: (text: string) => void;
   /** The owner told AELI to stop listening, so she waits for the wake word again. */
   onSleep?: () => void;
   /** Waking state changed: true means every sentence is a request. */
   onAwakeChange?: (awake: boolean) => void;
 }
+
+/** Small words that cannot start a request by themselves. */
+const NOISE_WORDS = new Set([
+  "the", "and", "or", "of", "to", "is", "it", "that", "this", "um", "uh", "hmm", "so", "you",
+]);
 
 /** Greeting words that may come before the name. */
 const GREETINGS = ["hey", "hei", "hay", "hi", "hello", "ok", "okay"];
@@ -155,6 +158,12 @@ export class VoiceEngine {
   private stopLevel: (() => void) | null = null;
   private opts: VoiceEngineOptions;
   private restartTimer: number | null = null;
+  /** True when AELI closed the session on purpose, so it is not a fault. */
+  private intentionalRestart = false;
+  /** Words of the answer that is playing now, so her own voice can be told apart. */
+  private spokenWords = new Set<string>();
+  /** When the answer started, to leave the first moment of echo alone. */
+  private speakStartedAt = 0;
   /** Latest unconfirmed text, used when the browser never confirms it. */
   private partial = "";
   private partialAt = 0;
@@ -212,6 +221,47 @@ export class VoiceEngine {
     return !this.requireWake || this.awake;
   }
 
+  /** Words that carry no meaning on their own. */
+  private words(text: string): string[] {
+    return text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s']/gu, " ")
+      .split(/\s+/)
+      .filter((word) => word.length > 1);
+  }
+
+  /**
+   * True when most of the words are words AELI is saying right now. Such text
+   * is her own voice coming back through the microphone.
+   */
+  private isEcho(text: string): boolean {
+    const words = this.words(text);
+    if (!words.length) return true;
+    const hit = words.filter((word) => this.spokenWords.has(word)).length / words.length;
+    return hit >= 0.5;
+  }
+
+  /** A real interruption: new words, spoken out loud, after the first moment. */
+  private isInterruption(text: string): boolean {
+    if (Date.now() - this.speakStartedAt < 700) return false;
+    if (this.isEcho(text)) return false;
+    const fresh = this.words(text).filter((word) => !this.spokenWords.has(word) && !NOISE_WORDS.has(word));
+    return fresh.length >= 2;
+  }
+
+  /** A short, clear order to stop talking. Longer text is treated as echo. */
+  private isStopPhrase(text: string): boolean {
+    const clean = text
+      .toLowerCase()
+      .replace(/[^\p{L}\s']/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean || clean.split(" ").length > 4) return false;
+    return /^(?:hey |ok |okay )?(?:aeli |aylee |ellie )?(?:please )?(?:stop(?: speaking| talking| it| now)?|be quiet|silence|shut up|wait|hold on|cancel that|never mind)$/.test(
+      clean,
+    );
+  }
+
   /** "Stop listening", "go to sleep" and close phrases put AELI back to sleep. */
   private isSleepPhrase(text: string): boolean {
     const clean = text
@@ -225,26 +275,54 @@ export class VoiceEngine {
     );
   }
 
-  setSpeaking(value: boolean): void {
+  setSpeaking(value: boolean, answer = ""): void {
+    const wasSpeaking = this.speaking;
     this.speaking = value;
-    this.ignoreUntil = value ? 0 : Date.now() + 300;
-    if (!value) {
-      // Drop stale words from the tail of the answer.
+    if (value) {
+      this.ignoreUntil = 0;
       this.partial = "";
-      this.armedUntil = 0;
+      this.partialAt = 0;
+      this.spokenWords = new Set(this.words(answer));
+      this.speakStartedAt = Date.now();
+      return;
     }
-  }
-
-  /**
-   * The owner interrupted by voice. Stop treating the mic as playback echo and
-   * accept the next finished sentence as a new request at once.
-   */
-  acceptInterruption(): void {
-    this.speaking = false;
-    this.ignoreUntil = 0;
+    this.spokenWords = new Set();
+    // Her own voice keeps arriving after the sound stops. Ignore that tail,
+    // then start a new session, so no word of her answer becomes a request.
+    this.ignoreUntil = Date.now() + 500;
     this.partial = "";
+    this.partialAt = 0;
     this.armedUntil = 0;
     this.opts.onInterim("");
+    if (wasSpeaking) this.restartRecognition();
+  }
+
+  /** Start a fresh recognition session, which drops words already in its buffer. */
+  private restartRecognition(): void {
+    if (!this.shouldListen || !this.rec) return;
+    this.intentionalRestart = true;
+    try {
+      this.rec.abort();
+    } catch {
+      /* ignore */
+    }
+    if (this.restartTimer) window.clearTimeout(this.restartTimer);
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      if (!this.shouldListen) {
+        this.setState(false);
+        return;
+      }
+      if (document.visibilityState === "hidden") return;
+      this.tryStart();
+    }, 400);
+  }
+
+  /** After an answer, make sure the microphone really hears again. */
+  ensureListening(): void {
+    if (!this.shouldListen || !this.rec) return;
+    if (this.restartTimer) return;
+    this.restartRecognition();
   }
 
   /** Clear any buffered words after playback ends, so they cannot start a turn. */
@@ -304,7 +382,10 @@ export class VoiceEngine {
     }
 
     const rec = new Ctor();
-    rec.lang = navigator.language || "en-US";
+    // The wake word is English. A browser set to another language would return
+    // words that AELI cannot match, so fall back to English.
+    const locale = (navigator.language || "en-US").toLowerCase();
+    rec.lang = locale.startsWith("en") ? navigator.language : "en-US";
     rec.continuous = this.continuous;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -324,21 +405,20 @@ export class VoiceEngine {
         if (result.isFinal) final += transcript;
         else interim += transcript;
       }
-      // AELI must not answer its own voice. While she speaks, words go to the
-      // audio manager, which checks them for echo before any interruption.
+      // AELI must not answer her own voice. A short stop order always works.
+      // Other words count only when they are not a copy of her answer and the
+      // microphone heard real speech, so echo and noise are ignored.
       if (this.speaking) {
-        const candidate = (final.trim() || interim.trim()).trim();
-        if (candidate) {
-          this.opts.onSpeechWhileSpeaking?.(candidate, Boolean(final.trim()));
-        }
-        if (final.trim()) {
-          if (/\b(stop speaking|be quiet|silence|stop)\b/i.test(final)) {
+        const said = (final.trim() || interim.trim()).trim();
+        if (said) {
+          if (this.isStopPhrase(said)) {
             this.opts.onStopCommand?.();
-          }
-          // She can also be told to sleep while she is speaking.
-          if (this.awake && this.isSleepPhrase(final)) {
+          } else if (final.trim() && this.awake && this.isSleepPhrase(final)) {
+            // She can also be told to sleep while she is speaking.
             this.setAwake(false);
             this.opts.onSleep?.();
+          } else if (final.trim() && this.isInterruption(said)) {
+            this.opts.onInterruption?.(final.trim());
           }
         }
         this.opts.onInterim("");
@@ -390,24 +470,26 @@ export class VoiceEngine {
       }
 
       // Edge ends a session after silence and needs a new one. If it dies
-      // almost at once again and again, slow down and stop the loop.
-      const lived = Date.now() - this.lastStartAt;
-      this.quickEnds = lived < 600 ? this.quickEnds + 1 : 0;
-      if (this.quickEnds >= 8) {
-        this.shouldListen = false;
+      // almost at once again and again, wait longer, but never leave the owner
+      // with a microphone that quietly stopped working.
+      // A session AELI closed herself is not a failure, so it does not count.
+      if (this.intentionalRestart) {
+        this.intentionalRestart = false;
         this.quickEnds = 0;
-        if (this.restartTimer) window.clearTimeout(this.restartTimer);
-        this.restartTimer = null;
-        this.setState(false);
-        this.opts.onError("Speech recognition keeps closing. Click the mic button again, or use Microsoft Edge.");
-        return;
+      } else {
+        const lived = Date.now() - this.lastStartAt;
+        this.quickEnds = lived < 600 ? this.quickEnds + 1 : 0;
       }
+      if (this.quickEnds === 12) {
+        this.opts.onError("Speech recognition keeps closing. AELI keeps trying. Microsoft Edge works best.");
+      }
+      if (this.quickEnds > 24) this.quickEnds = 1;
 
       // Keep the indicator steady across a quick restart, so the mic does not
       // blink on and off. The audio meter stream also stays open.
       this.setState(true);
       if (this.restartTimer) window.clearTimeout(this.restartTimer);
-      const delay = this.speaking ? 700 : Math.min(1500, 300 + this.quickEnds * 250);
+      const delay = this.speaking ? 700 : Math.min(3000, 300 + this.quickEnds * 250);
       this.restartTimer = window.setTimeout(() => {
         this.restartTimer = null;
         if (!this.shouldListen) {
@@ -563,6 +645,24 @@ export function speak(options: SpeakOptions): void {
     options.onEnd?.();
     return;
   }
+  // Chrome fills the voice list late. Wait a moment instead of speaking with
+  // the wrong voice, which was the cause of a silent first answer.
+  if (window.speechSynthesis.getVoices().length === 0) {
+    let started = false;
+    const run = () => {
+      if (started) return;
+      started = true;
+      window.speechSynthesis.onvoiceschanged = null;
+      speakText(options);
+    };
+    window.speechSynthesis.onvoiceschanged = run;
+    window.setTimeout(run, 700);
+    return;
+  }
+  speakText(options);
+}
+
+function speakText(options: SpeakOptions): void {
   window.speechSynthesis.cancel();
   const clean = options.text
     .replace(/[*_#`>]/g, "")

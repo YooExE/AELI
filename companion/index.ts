@@ -13,9 +13,9 @@
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { capabilities, dispatch } from "./win.ts";
+import { BASE_DIR, IS_PACKAGED } from "../server/runtime.ts";
 
-const ROOT = join(import.meta.dir, "..");
-const DATA_DIR = join(ROOT, "data");
+const DATA_DIR = join(BASE_DIR, "data");
 const CONFIG = join(DATA_DIR, "companion.json");
 
 interface CompanionConfig {
@@ -92,12 +92,16 @@ async function main(): Promise<void> {
 
   if (serverArg && codeArg) {
     cfg = await pair(serverArg, codeArg, name);
-    console.log(`Paired as "${cfg.name}". Device ${cfg.deviceId}.`);
+    console.log(`Paired as "${cfg.name}". Device ${cfg.deviceId}. Keep this window open.`);
   }
   if (!cfg) {
     console.error("This companion is not paired yet.");
     console.error("Create a pairing code in AELI (Devices panel), then run:");
-    console.error("  bun run companion/index.ts --server http://127.0.0.1:8787 --code 123456");
+    console.error(
+      IS_PACKAGED
+        ? "  AELI-Laptop.exe --server http://127.0.0.1:8787 --code 123456"
+        : "  bun run companion/index.ts --server http://127.0.0.1:8787 --code 123456",
+    );
     process.exit(1);
   }
   if (serverArg) cfg.server = serverArg;

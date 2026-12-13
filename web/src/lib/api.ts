@@ -31,8 +31,20 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     setToken(null);
   }
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
-  if (!res.ok) throw new ApiError((data as { error?: string }).error ?? `Request failed (${res.status})`, res.status);
+  // A proxy or a crash can return plain text. Do not lose the real status
+  // behind a JSON parse error.
+  let data: unknown = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text.slice(0, 300) };
+    }
+  }
+  if (!res.ok) {
+    const message = (data as { error?: string }).error ?? `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
+  }
   return data as T;
 }
 

@@ -2057,6 +2057,12 @@ select:focus {
   -webkit-line-clamp: 7;
   -webkit-box-orient: vertical;
   animation: captionIn 0.45s ease both;
+  /* The answer stays on screen while she speaks, then fades away. */
+  transition: opacity 1.6s ease 0.4s;
+}
+
+.voice-caption.reply.faded {
+  opacity: 0;
 }
 
 .voice-caption.heard {

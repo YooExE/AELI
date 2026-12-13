@@ -22,7 +22,7 @@ import {
 } from "./components/Icons.tsx";
 import { api, del, getToken, patch, post, setToken, streamChat } from "./lib/api.ts";
 import { VoiceEngine, pickVoice, speak, speechSupported, stopSpeaking } from "./lib/voice.ts";
-import { BargeInGate, audioState, type AudioState } from "./lib/audio.ts";
+import { audioState, type AudioState } from "./lib/audio.ts";
 import type { Bootstrap, OrbState, PendingAction, Settings, StoredMessage, TurnMessage } from "./types.ts";
 
 type PanelKey = "memory" | "devices" | "routines" | "modules" | "settings" | "audit" | "conversations" | "access" | null;
@@ -66,6 +66,8 @@ export default function App() {
   const [lastReply, setLastReply] = useState("");
   const [awake, setAwake] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  /** The shown reply was read aloud, so it may fade when the voice stops. */
+  const [replySpoken, setReplySpoken] = useState(false);
   const [socketState, setSocketState] = useState<"connecting" | "online" | "offline">("connecting");
   const [menuOpen, setMenuOpen] = useState(false);
   const [toolNote, setToolNote] = useState<string | null>(null);
@@ -77,16 +79,15 @@ export default function App() {
   const settingsRef = useRef<Settings | null>(null);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  /** Known before the stream ends, so Stop can reach the server turn. */
+  const conversationIdRef = useRef<string | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const socketTimer = useRef<number | null>(null);
-  /** Central barge-in decision logic, shared by every audio path. */
-  const gateRef = useRef<BargeInGate | null>(null);
-  if (!gateRef.current) gateRef.current = new BargeInGate();
-  const interruptRef = useRef<(text: string, final: boolean) => void>(() => undefined);
   const stopAllRef = useRef<() => void>(() => undefined);
+  /** Words from the owner heard over AELI's own voice. */
+  const bargeRef = useRef<(text: string) => void>(() => undefined);
   /** A turn gets a number, so an aborted turn cannot reset the next one. */
   const turnRef = useRef(0);
-  const queuedRef = useRef<string | null>(null);
   const pendingRef = useRef<PendingAction[]>([]);
   /** Local voice commands run before the request goes to the core. */
   const commandRef = useRef<(text: string) => boolean>(() => false);
@@ -212,14 +213,13 @@ export default function App() {
         if (commandRef.current(clean)) return;
         sendRef.current(clean);
       },
-      onRejected: (text) => {
-        setInterim("");
-        setHeard(text);
-      },
-      onStopCommand: () => stopAllRef.current(),
-      onSpeechWhileSpeaking: (text, final) => {
+      onStopCommand: () => {
         if (settingsRef.current?.voiceInterruption === false) return;
-        if (gateRef.current?.evaluate(text) === "interrupt") interruptRef.current(text, final);
+        stopAllRef.current();
+      },
+      onInterruption: (text) => {
+        if (settingsRef.current?.voiceInterruption === false) return;
+        bargeRef.current(text);
       },
       onSleep: () => {
         setAwake(false);
@@ -242,10 +242,7 @@ export default function App() {
         }
         toast(message, "error");
       },
-      onLevel: (level) => {
-        setMicLevel(level);
-        gateRef.current?.noteLevel(level);
-      },
+      onLevel: (level) => setMicLevel(level),
     });
     engineRef.current = engine;
     return () => {
@@ -261,7 +258,6 @@ export default function App() {
     engine.setWakeWord(settings.wakeWord || "aeli");
     engine.setContinuous(settings.continuousMode);
     engine.setRequireWake(settings.voiceActivation);
-    gateRef.current?.configure({ enabled: settings.voiceInterruption !== false });
     setAwake(engine.isAwake());
   }, [boot?.settings]);
 
@@ -305,10 +301,7 @@ export default function App() {
   const speakReply = useCallback((text: string) => {
     const settings = settingsRef.current;
     if (!settings?.autospeak) return;
-    engineRef.current?.setSpeaking(true);
-    const gate = gateRef.current;
-    gate?.configure({ enabled: settings.voiceInterruption !== false });
-    gate?.beginPlayback(text);
+    engineRef.current?.setSpeaking(true, text);
     audioState.set("speaking");
     let done = false;
     let tick = 0;
@@ -319,9 +312,10 @@ export default function App() {
       if (tick) window.clearInterval(tick);
       if (hard) window.clearTimeout(hard);
       setSpeaking(false);
-      gate?.endPlayback();
       engineRef.current?.setSpeaking(false);
       engineRef.current?.resumeAfterSpeech();
+      // Some browsers close recognition without a new session. Ask for one.
+      window.setTimeout(() => engineRef.current?.ensureListening(), 500);
       // Automatic listening: turn the mic back on, or leave it off when the
       // owner wants to activate it by hand each time.
       if (settingsRef.current?.autoListening === false) {
@@ -365,13 +359,15 @@ export default function App() {
   const send = useCallback(
     async (text: string) => {
       if (busyRef.current) {
-        toast("I am still working on the last request. Give me a moment.", "info");
-        return;
+        // The owner asked again. Stop the running turn and take the new words.
+        // The short wait lets the core drop the old turn first, so its stop
+        // cannot reach this one.
+        stopAllRef.current?.();
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
       }
       const turn = ++turnRef.current;
       busyRef.current = true;
       setBusy(true);
-      gateRef.current?.endPlayback();
       stopSpeaking();
       setSpeaking(false);
       engineRef.current?.setSpeaking(false);
@@ -408,7 +404,10 @@ export default function App() {
             keepAlive();
             const type = String(event.type ?? "");
             if (type === "meta") {
-              if (typeof event.conversationId === "string") setConversationId(event.conversationId);
+              if (typeof event.conversationId === "string") {
+                conversationIdRef.current = event.conversationId;
+                setConversationId(event.conversationId);
+              }
             } else if (type === "state") {
               setTurnState(event.state as "thinking" | "analysing" | "executing");
             } else if (type === "token") {
@@ -433,6 +432,7 @@ export default function App() {
               patchMessage(assistantId, (m) => ({ ...m, content: textOut || m.content, streaming: false }));
               if (textOut) {
                 setLastReply(textOut);
+                setReplySpoken(Boolean(settingsRef.current?.autospeak));
                 speakReply(textOut);
               }
             } else if (type === "error") {
@@ -469,11 +469,14 @@ export default function App() {
   /** Manual stop: stop the voice, stop the turn, and show that it stopped. */
   const stopEverything = useCallback(() => {
     const wasActive = busyRef.current || Boolean(window.speechSynthesis?.speaking);
-    gateRef.current?.endPlayback();
     stopSpeaking();
     setSpeaking(false);
     engineRef.current?.setSpeaking(false);
     turnRef.current++;
+    // The browser stream alone is not the turn: tell the core to stop too, so
+    // it cannot run a device action after the owner pressed Stop.
+    const cid = conversationIdRef.current;
+    if (cid) void post("/api/stop", { conversationId: cid }).catch(() => undefined);
     abortRef.current?.abort();
     abortRef.current = null;
     busyRef.current = false;
@@ -488,27 +491,14 @@ export default function App() {
   }, []);
   stopAllRef.current = stopEverything;
 
-  /** The owner spoke over AELI. Stop, then use their words as the new request. */
-  const handleUserInterruption = useCallback(
-    (text: string, final: boolean) => {
-      stopEverything();
-      engineRef.current?.acceptInterruption();
-      const clean = text.trim();
-      if (final && clean.split(/\s+/).length >= 2) {
-        setHeard(clean);
-        queuedRef.current = clean;
-        window.setTimeout(() => {
-          const queued = queuedRef.current;
-          queuedRef.current = null;
-          if (queued) sendRef.current(queued);
-        }, 200);
-      } else {
-        toast("I stopped. Go ahead, I am listening.", "ok");
-      }
-    },
-    [stopEverything, toast],
-  );
-  interruptRef.current = handleUserInterruption;
+  /** The owner spoke over AELI. Stop her, then use their words as a request. */
+  bargeRef.current = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    stopEverything();
+    setHeard(clean);
+    window.setTimeout(() => sendRef.current(clean), 250);
+  };
 
   const confirmAction = async (actionId: string) => {
     setCommitting(true);
@@ -538,6 +528,7 @@ export default function App() {
 
   const startNewConversation = useCallback(() => {
     setMessages([]);
+    conversationIdRef.current = null;
     setConversationId(null);
     setLastReply("");
     setHeard("");
@@ -630,6 +621,7 @@ export default function App() {
   const openConversation = async (id: string) => {
     try {
       const data = await api<{ id: string; messages: StoredMessage[] }>(`/api/conversations/${id}`);
+      conversationIdRef.current = data.id;
       setConversationId(data.id);
       setMessages(
         data.messages
@@ -716,6 +708,7 @@ export default function App() {
             interim={interim}
             heard={heard}
             reply={lastReply}
+            fadeReply={replySpoken && !speaking}
             wakeWord={boot.settings.wakeWord || "aeli"}
             pending={pending}
             toolNote={toolNote}
