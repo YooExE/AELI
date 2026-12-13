@@ -194,6 +194,19 @@ export default function SettingsPanel({ settings, provider, onClose, onChanged, 
         <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
           <input
             type="checkbox"
+            checked={settings.voiceCaptions}
+            onChange={(e) => update({ voiceCaptions: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Voice captions: show what AELI says as small text at the bottom
+        </label>
+        <span className="hint">
+          Captions follow the spoken answer, one line at a time, and fade out when she stops. They need “Speak replies
+          aloud”. The conversation history keeps the full text.
+        </span>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
             checked={settings.voiceInterruption}
             onChange={(e) => update({ voiceInterruption: e.target.checked })}
             style={{ width: 16, accentColor: "#4fe6ff" }}

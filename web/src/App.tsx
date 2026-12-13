@@ -91,6 +91,8 @@ export default function App() {
   const bargeRef = useRef<(text: string) => void>(() => undefined);
   /** Last time the interface said the wake word is missing. */
   const ignoredAt = useRef(0);
+  /** Hides the answer captions. The voice engine effect is made before it. */
+  const clearCaptionsRef = useRef<() => void>(() => undefined);
   /** A turn gets a number, so an aborted turn cannot reset the next one. */
   const turnRef = useRef(0);
   const pendingRef = useRef<PendingAction[]>([]);
@@ -200,6 +202,7 @@ export default function App() {
         if (/^(stop speaking|be quiet|silence|stop)$/.test(lower)) {
           stopSpeaking();
           setSpeaking(false);
+          clearCaptionsRef.current();
           return;
         }
         if (commandRef.current(text)) return;
@@ -281,6 +284,33 @@ export default function App() {
     audioState.set(next);
   }, [micError, listening, speaking, busy]);
 
+  /** Hide the answer captions at once, for a stop or a new turn. */
+  const clearCaptions = useCallback(() => {
+    setReplyLines([]);
+    setActiveLine(0);
+    setReplySpoken(false);
+  }, []);
+  clearCaptionsRef.current = clearCaptions;
+
+  // Captions stay while she speaks, fade after the voice stops, then leave.
+  useEffect(() => {
+    if (!replyLines.length || speaking) return;
+    const timer = window.setTimeout(() => {
+      setReplyLines([]);
+      setActiveLine(0);
+      setReplySpoken(false);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [speaking, replyLines.length]);
+
+  // Turning the setting off hides any caption at once, without a reload.
+  useEffect(() => {
+    if (boot?.settings.voiceCaptions) return;
+    setReplyLines([]);
+    setActiveLine(0);
+    setReplySpoken(false);
+  }, [boot?.settings.voiceCaptions]);
+
   // Tool summaries are useful for a moment, then the screen goes clean again.
   useEffect(() => {
     if (!toolNote || busy || speaking) return;
@@ -335,7 +365,8 @@ export default function App() {
       if (hard) window.clearTimeout(hard);
       if (startGuard) window.clearTimeout(startGuard);
       for (const id of lineTimers) window.clearTimeout(id);
-      setActiveLine(last);
+      // Keep the line that is on screen. It fades from there, so the last
+      // moment of the answer does not jump to another line.
       setSpeaking(false);
       engineRef.current?.setSpeaking(false);
       engineRef.current?.resumeAfterSpeech();
@@ -433,8 +464,7 @@ export default function App() {
       };
 
       setHeard(text);
-      setReplyLines([]);
-      setActiveLine(0);
+      clearCaptions();
       setToolNote(null);
       setToolNoteFading(false);
       const userId = nextId();
@@ -484,11 +514,11 @@ export default function App() {
               patchMessage(assistantId, (m) => ({ ...m, content: textOut || m.content, streaming: false }));
               if (textOut) {
                 const lines = captionLines(textOut);
-                const willSpeak = Boolean(settingsRef.current?.autospeak);
-                setReplyLines(lines);
-                setReplySpoken(willSpeak);
-                setActiveLine(willSpeak ? 0 : Math.max(0, lines.length - 1));
-                speakReply(textOut, lines);
+                const show = Boolean(settingsRef.current?.voiceCaptions && settingsRef.current?.autospeak);
+                setReplyLines(show ? lines : []);
+                setReplySpoken(show);
+                setActiveLine(0);
+                speakReply(textOut, show ? lines : []);
               }
             } else if (type === "error") {
               const message = String(event.message ?? "AELI could not answer.");
@@ -516,7 +546,7 @@ export default function App() {
         }
       }
     },
-    [conversationId, refresh, speakReply, toast],
+    [clearCaptions, conversationId, refresh, speakReply, toast],
   );
 
   sendRef.current = send;
@@ -526,6 +556,7 @@ export default function App() {
     const wasActive = busyRef.current || Boolean(window.speechSynthesis?.speaking);
     stopSpeaking();
     setSpeaking(false);
+    clearCaptions();
     engineRef.current?.setSpeaking(false);
     turnRef.current++;
     // The browser stream alone is not the turn: tell the core to stop too, so
@@ -543,7 +574,7 @@ export default function App() {
         audioState.set(engineRef.current?.isListening() ? "listening" : "idle");
       }, 1000);
     }
-  }, []);
+  }, [clearCaptions]);
   stopAllRef.current = stopEverything;
 
   /** The owner spoke over AELI. Stop her, then use their words as a request. */
@@ -569,10 +600,11 @@ export default function App() {
       toast(result.summary, result.ok ? "ok" : "error");
       if (result.ok) {
         const lines = captionLines(result.summary);
-        setReplyLines(lines);
-        setReplySpoken(Boolean(settingsRef.current?.autospeak));
+        const show = Boolean(settingsRef.current?.voiceCaptions && settingsRef.current?.autospeak);
+        setReplyLines(show ? lines : []);
+        setReplySpoken(show);
         setActiveLine(0);
-        speakReply(result.summary, lines);
+        speakReply(result.summary, show ? lines : []);
       }
     } catch (err) {
       toast((err as Error).message, "error");

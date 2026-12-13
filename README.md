@@ -70,6 +70,7 @@ To uninstall, close AELI and delete the folder.
 | Wake and sleep | Works | Turn the mic on once. While asleep only the wake word acts, and other speech is ignored. After waking, every sentence is a request until you say "go to sleep", "stop listening" or "goodbye" |
 | Voice activation | On by default | Can be turned off in Settings for an always-listening conversation mode |
 | Voice output | Works | Local system voices, soft feminine voice chosen automatically, speed and pitch control. The name is spoken "Ay-lee" |
+| Voice captions | Works, off by default | Settings → Listening → Voice captions. Shows the spoken answer as small lines at the bottom, one line at a time, and fades them after she stops. The full text always stays in the conversation history |
 | Voice interruption | Works | While AELI talks, her own words are ignored, so she cannot answer herself. A short order such as "stop", "wait" or "be quiet" stops her, and so do clear new words that are not part of her answer. The Stop button, a tap on the halo and the Escape key also stop her. Turn it off in Settings |
 | Echo prevention | Works | One microphone pipeline with echo cancellation and noise suppression when the browser has them. While she speaks, her own words are matched against the reply and dropped |
 | Manual stop | Works | The halo, the Escape key, and "stop speaking" stop the voice and the request. Stop also tells the core to stop, so a device action cannot run after you stop |

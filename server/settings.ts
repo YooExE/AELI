@@ -22,6 +22,8 @@ const DEFAULTS = {
   voiceActivation: true,
   memoryEnabled: true,
   autospeak: true,
+  /** Show what AELI says as small captions on the main screen. Off by default. */
+  voiceCaptions: false,
   /** Let the owner interrupt a spoken answer with their voice. */
   voiceInterruption: true,
   /** Open the microphone again after AELI finishes speaking. */

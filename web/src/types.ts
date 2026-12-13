@@ -22,6 +22,8 @@ export interface Settings {
   voiceActivation: boolean;
   memoryEnabled: boolean;
   autospeak: boolean;
+  /** Show AELI's spoken answer as small captions at the bottom. */
+  voiceCaptions: boolean;
   voiceInterruption: boolean;
   autoListening: boolean;
   confirmSensitive: boolean;
