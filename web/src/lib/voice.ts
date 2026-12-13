@@ -54,6 +54,8 @@ export interface VoiceEngineOptions {
   onStopCommand?: () => void;
   /** Words from the owner, not from AELI's own voice, heard while she speaks. */
   onInterruption?: (text: string) => void;
+  /** Speech was dropped because she is asleep and the wake word was missing. */
+  onIgnored?: (text: string) => void;
   /** The owner told AELI to stop listening, so she waits for the wake word again. */
   onSleep?: () => void;
   /** Waking state changed: true means every sentence is a request. */
@@ -358,7 +360,7 @@ export class VoiceEngine {
     if (!this.partialTimer) {
       this.partialTimer = window.setInterval(() => {
         if (!this.partial || this.speaking || Date.now() < this.ignoreUntil) return;
-        if (Date.now() - this.partialAt < 4500) return;
+        if (Date.now() - this.partialAt < 2000) return;
         const text = this.partial;
         this.partial = "";
         this.opts.onInterim("");
@@ -548,7 +550,9 @@ export class VoiceEngine {
     }
 
     // Asleep: ignore the room completely. Other voices and screens must not
-    // make AELI answer. Only the wake word brings her back.
+    // make AELI answer. Only the wake word brings her back. Tell the owner, so
+    // the silence does not look like a fault.
+    this.opts.onIgnored?.(text);
   }
 
   private tryStart(): void {
@@ -636,7 +640,8 @@ export interface SpeakOptions {
   pitch: number;
   onStart?: () => void;
   onEnd?: () => void;
-  onBoundary?: () => void;
+  /** Called with the character position of each word as it is spoken. */
+  onBoundary?: (charIndex: number) => void;
 }
 
 /** Speak, replacing anything already being said. */
@@ -680,6 +685,9 @@ function speakText(options: SpeakOptions): void {
   utterance.rate = Math.min(2, Math.max(0.5, options.rate));
   utterance.pitch = Math.min(2, Math.max(0.5, options.pitch));
   utterance.onstart = () => options.onStart?.();
+  utterance.onboundary = (event) => {
+    if (event.name === "word" || !event.name) options.onBoundary?.(event.charIndex);
+  };
   utterance.onend = () => options.onEnd?.();
   utterance.onerror = () => options.onEnd?.();
   window.speechSynthesis.speak(utterance);

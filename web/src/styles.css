@@ -2052,17 +2052,57 @@ select:focus {
   overflow: hidden;
 }
 
-.voice-caption.reply {
-  display: -webkit-box;
-  -webkit-line-clamp: 7;
-  -webkit-box-orient: vertical;
-  animation: captionIn 0.45s ease both;
-  /* The answer stays on screen while she speaks, then fades away. */
+/* The answer comes one short line at a time, small, at the bottom. */
+.voice-lines {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
   transition: opacity 1.6s ease 0.4s;
 }
 
-.voice-caption.reply.faded {
+.voice-lines.faded {
   opacity: 0;
+}
+
+.voice-line {
+  margin: 0;
+  width: 100%;
+  text-align: center;
+  font-size: clamp(12.5px, 1.15vw, 14.5px);
+  line-height: 1.45;
+  font-weight: 350;
+  letter-spacing: 0.004em;
+  color: rgba(240, 247, 255, 0.8);
+  overflow-wrap: anywhere;
+  animation: lineIn 0.35s ease both;
+}
+
+.voice-line.prev {
+  color: rgba(240, 247, 255, 0.3);
+  animation: lineDim 0.7s ease both;
+}
+
+@keyframes lineIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes lineDim {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.42;
+  }
 }
 
 .voice-caption.heard {
@@ -2221,8 +2261,8 @@ select:focus {
   .voice-caption {
     font-size: 19px;
   }
-  .voice-caption.reply {
-    -webkit-line-clamp: 6;
+  .voice-line {
+    font-size: 12.5px;
   }
   .context-pill {
     flex-wrap: wrap;
@@ -2251,5 +2291,8 @@ select:focus {
   }
   .voice-caption {
     font-size: 17px;
+  }
+  .voice-line {
+    font-size: 11.5px;
   }
 }

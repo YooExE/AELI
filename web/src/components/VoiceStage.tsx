@@ -12,7 +12,10 @@ interface Props {
   micError: string | null;
   interim: string;
   heard: string;
-  reply: string;
+  /** The answer, already split into short lines. */
+  replyLines: string[];
+  /** The line she is saying now. Older lines stay dim for a moment. */
+  activeLine: number;
   /** The reply was read aloud and the voice has stopped, so it fades away. */
   fadeReply: boolean;
   wakeWord: string;
@@ -37,7 +40,9 @@ function hintFor(props: Props): string {
 
 /** Voice-first stage: halo, five activity dots, one caption and an optional pill. */
 export default function VoiceStage(props: Props) {
-  const { state, level, listening, interim, heard, reply, fadeReply, pending, toolNote, toolNoteFading, onActivate, onConfirm } = props;
+  const { state, level, listening, interim, heard, replyLines, activeLine, fadeReply, pending, toolNote, toolNoteFading, onActivate, onConfirm } = props;
+  const firstLine = Math.max(0, activeLine - 2);
+  const shownLines = replyLines.slice(firstLine, activeLine + 1);
   const audioState = useAudioState();
   const dotMode =
     state === "listening"
@@ -87,10 +92,17 @@ export default function VoiceStage(props: Props) {
           {hasSpeech && (
             <p className={`voice-caption heard ${interim ? "live" : ""}`}>{interim || heard}</p>
           )}
-          {reply ? (
-            <p className={`voice-caption reply ${fadeReply ? "faded" : ""}`} key={reply}>
-              {reply}
-            </p>
+          {replyLines.length > 0 ? (
+            <div className={`voice-lines ${fadeReply ? "faded" : ""}`}>
+              {shownLines.map((line, i) => (
+                <p
+                  key={firstLine + i}
+                  className={`voice-line ${firstLine + i === activeLine ? "current" : "prev"}`}
+                >
+                  {line}
+                </p>
+              ))}
+            </div>
           ) : (
             !hasSpeech && <p className="voice-caption hint">{hint}</p>
           )}

@@ -23,6 +23,7 @@ import {
 import { api, del, getToken, patch, post, setToken, streamChat } from "./lib/api.ts";
 import { VoiceEngine, pickVoice, speak, speechSupported, stopSpeaking } from "./lib/voice.ts";
 import { audioState, type AudioState } from "./lib/audio.ts";
+import { captionLines } from "./lib/captions.ts";
 import type { Bootstrap, OrbState, PendingAction, Settings, StoredMessage, TurnMessage } from "./types.ts";
 
 type PanelKey = "memory" | "devices" | "routines" | "modules" | "settings" | "audit" | "conversations" | "access" | null;
@@ -63,7 +64,9 @@ export default function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [interim, setInterim] = useState("");
   const [heard, setHeard] = useState("");
-  const [lastReply, setLastReply] = useState("");
+  /** The answer split into short lines, and the one she is saying now. */
+  const [replyLines, setReplyLines] = useState<string[]>([]);
+  const [activeLine, setActiveLine] = useState(0);
   const [awake, setAwake] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   /** The shown reply was read aloud, so it may fade when the voice stops. */
@@ -86,6 +89,8 @@ export default function App() {
   const stopAllRef = useRef<() => void>(() => undefined);
   /** Words from the owner heard over AELI's own voice. */
   const bargeRef = useRef<(text: string) => void>(() => undefined);
+  /** Last time the interface said the wake word is missing. */
+  const ignoredAt = useRef(0);
   /** A turn gets a number, so an aborted turn cannot reset the next one. */
   const turnRef = useRef(0);
   const pendingRef = useRef<PendingAction[]>([]);
@@ -221,6 +226,13 @@ export default function App() {
         if (settingsRef.current?.voiceInterruption === false) return;
         bargeRef.current(text);
       },
+      onIgnored: () => {
+        // She is asleep. Say why nothing happened, but not on every sentence.
+        const now = Date.now();
+        if (now - ignoredAt.current < 6000) return;
+        ignoredAt.current = now;
+        toast("Say “aeli” first, then your request.", "info");
+      },
       onSleep: () => {
         setAwake(false);
         stopSpeaking();
@@ -298,19 +310,32 @@ export default function App() {
   }, [phase, boot?.settings.autoListening]);
 
   // ---------- speech ----------
-  const speakReply = useCallback((text: string) => {
+  const speakReply = useCallback((text: string, lines: string[]) => {
     const settings = settingsRef.current;
     if (!settings?.autospeak) return;
     engineRef.current?.setSpeaking(true, text);
     audioState.set("speaking");
+    const rate = Math.max(0.5, settings.voiceRate || 1);
+    const last = Math.max(0, lines.length - 1);
     let done = false;
     let tick = 0;
     let hard = 0;
+    /** When the voice really started. The end check must wait for this. */
+    let startedAt = 0;
+    /** Ends a silent answer when the voice never starts. */
+    let startGuard = 0;
+    const lineTimers: number[] = [];
+    // Lines only move forward, so a late word event cannot go back.
+    const advance = (index: number) =>
+      setActiveLine((shown) => Math.min(last, Math.max(shown, index)));
     const finish = () => {
       if (done) return;
       done = true;
       if (tick) window.clearInterval(tick);
       if (hard) window.clearTimeout(hard);
+      if (startGuard) window.clearTimeout(startGuard);
+      for (const id of lineTimers) window.clearTimeout(id);
+      setActiveLine(last);
       setSpeaking(false);
       engineRef.current?.setSpeaking(false);
       engineRef.current?.resumeAfterSpeech();
@@ -326,20 +351,46 @@ export default function App() {
         audioState.set(engineRef.current?.isListening() ? "listening" : "idle");
       }
     };
+    // Show each line as she says it. The timing is a guess for browsers that
+    // send no word events; a word event from the voice overrides it.
+    let at = 0;
+    for (let i = 1; i < lines.length; i++) {
+      const words = lines[i - 1].split(" ").length;
+      at += Math.max(550, (words / (2.6 * rate)) * 1000);
+      lineTimers.push(window.setTimeout(() => advance(i), at));
+    }
     // Safety net: if the browser never reports the end of speech, the
     // microphone must still start again after the answer is long over.
     const estimate = Math.max(8000, (text.length / 9) * 1000);
     tick = window.setInterval(() => {
-      if (!window.speechSynthesis?.speaking) finish();
+      const synth = window.speechSynthesis;
+      if (!startedAt && synth?.speaking) startedAt = Date.now();
+      // Before the voice starts, "not speaking" is normal, not the end.
+      if (startedAt && !synth?.speaking) finish();
     }, 500);
     hard = window.setTimeout(finish, estimate + 5000);
+    // If the browser never starts the voice, the microphone must not stay
+    // deaf while she is silent. This was one cause of long silent waits.
+    startGuard = window.setTimeout(() => {
+      if (startedAt) return;
+      stopSpeaking();
+      finish();
+    }, 3000);
+    const clean = text.replace(/\s+/g, " ").trim();
     speak({
       text,
       voiceName: settings.voiceName || pickVoice("")?.name || "",
       rate: settings.voiceRate,
       pitch: settings.voicePitch,
-      onStart: () => setSpeaking(true),
+      onStart: () => {
+        startedAt = Date.now();
+        setSpeaking(true);
+      },
       onEnd: finish,
+      onBoundary: (charIndex) => {
+        if (!clean.length) return;
+        advance(Math.floor((charIndex / clean.length) * lines.length));
+      },
     });
   }, []);
 
@@ -382,7 +433,8 @@ export default function App() {
       };
 
       setHeard(text);
-      setLastReply("");
+      setReplyLines([]);
+      setActiveLine(0);
       setToolNote(null);
       setToolNoteFading(false);
       const userId = nextId();
@@ -431,9 +483,12 @@ export default function App() {
               const textOut = String(event.text ?? "");
               patchMessage(assistantId, (m) => ({ ...m, content: textOut || m.content, streaming: false }));
               if (textOut) {
-                setLastReply(textOut);
-                setReplySpoken(Boolean(settingsRef.current?.autospeak));
-                speakReply(textOut);
+                const lines = captionLines(textOut);
+                const willSpeak = Boolean(settingsRef.current?.autospeak);
+                setReplyLines(lines);
+                setReplySpoken(willSpeak);
+                setActiveLine(willSpeak ? 0 : Math.max(0, lines.length - 1));
+                speakReply(textOut, lines);
               }
             } else if (type === "error") {
               const message = String(event.message ?? "AELI could not answer.");
@@ -512,7 +567,13 @@ export default function App() {
         { id: nextId(), role: "assistant", content: result.summary, tools: [{ name: "confirmed", ok: result.ok, summary: result.summary }] },
       ]);
       toast(result.summary, result.ok ? "ok" : "error");
-      if (result.ok) speakReply(result.summary);
+      if (result.ok) {
+        const lines = captionLines(result.summary);
+        setReplyLines(lines);
+        setReplySpoken(Boolean(settingsRef.current?.autospeak));
+        setActiveLine(0);
+        speakReply(result.summary, lines);
+      }
     } catch (err) {
       toast((err as Error).message, "error");
     } finally {
@@ -530,7 +591,8 @@ export default function App() {
     setMessages([]);
     conversationIdRef.current = null;
     setConversationId(null);
-    setLastReply("");
+    setReplyLines([]);
+    setActiveLine(0);
     setHeard("");
     setInterim("");
     setToolNote(null);
@@ -707,7 +769,8 @@ export default function App() {
             micError={micError}
             interim={interim}
             heard={heard}
-            reply={lastReply}
+            replyLines={replyLines}
+            activeLine={activeLine}
             fadeReply={replySpoken && !speaking}
             wakeWord={boot.settings.wakeWord || "aeli"}
             pending={pending}
