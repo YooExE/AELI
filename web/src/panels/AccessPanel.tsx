@@ -24,7 +24,7 @@ const ROWS: Row[] = [
   { key: "apps", label: "Open, switch and close apps", note: "Uses the Windows companion on this laptop." },
   { key: "media", label: "Media and sound", note: "Play, pause, skip, volume and mute." },
   { key: "files", label: "Your files", note: "Finds files by name in Desktop, Documents, Downloads, Pictures and Projects." },
-  { key: "screen", label: "The screen", note: "Takes a screenshot when you ask." },
+  { key: "screen", label: "The screen", note: "Screen awareness and screenshots. Needs Screen awareness turned on in Settings." },
   { key: "keyboard", label: "Keyboard typing", note: "Types into the window in front. Turn this on only when you need it.", tone: "care" },
   {
     key: "messages",

@@ -6,23 +6,45 @@
  * WebSocket and executes the actions it is asked to run. It has a fixed action
  * allowlist and never executes arbitrary shell text from the network.
  *
+ * It also runs the optional AELI floating window (always on top, tray icon,
+ * global shortcuts). The window is off until the owner turns it on in
+ * Settings, section Desktop and Screen Awareness.
+ *
  * Usage:
  *   bun run companion/index.ts --server http://127.0.0.1:8787 --code 123456
  *   bun run companion/index.ts --probe
  */
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { capabilities, dispatch } from "./win.ts";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { capabilities, captureImage, dispatch } from "./win.ts";
 import { BASE_DIR, IS_PACKAGED } from "../server/runtime.ts";
 
 const DATA_DIR = join(BASE_DIR, "data");
 const CONFIG = join(DATA_DIR, "companion.json");
+const PS_DIR = process.env.AELI_PS_DIR || join(BASE_DIR, "companion", "ps");
+
+interface DesktopPrefs {
+  floating: boolean;
+  alwaysOnTop: boolean;
+  shortcuts: { toggle: string; listen: string; capture: string };
+  startWithWindows: boolean;
+  captureMode: string;
+}
+
+const DEFAULT_PREFS: DesktopPrefs = {
+  floating: false,
+  alwaysOnTop: true,
+  shortcuts: { toggle: "Ctrl+Shift+Space", listen: "Ctrl+Shift+A", capture: "Ctrl+Shift+S" },
+  startWithWindows: false,
+  captureMode: "full",
+};
 
 interface CompanionConfig {
   server: string;
   deviceId: string;
   token: string;
   name: string;
+  prefs?: DesktopPrefs;
 }
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {
@@ -76,6 +98,182 @@ async function pair(server: string, code: string, name: string): Promise<Compani
   return cfg;
 }
 
+// ---------- floating window ----------
+
+let floatProc: ReturnType<typeof Bun.spawn> | null = null;
+let activeSocket: WebSocket | null = null;
+let prefs: DesktopPrefs = { ...DEFAULT_PREFS };
+let eventUrl = "";
+let eventServer: ReturnType<typeof Bun.serve> | null = null;
+
+function stopFloatingWindow(): void {
+  if (floatProc) {
+    try {
+      floatProc.kill();
+    } catch {
+      /* already closed */
+    }
+    floatProc = null;
+  }
+}
+
+function startFloatingWindow(): void {
+  stopFloatingWindow();
+  if (!prefs.floating) return;
+  if (process.platform !== "win32") {
+    console.log("Floating window needs Windows. Skipped.");
+    return;
+  }
+  const script = join(PS_DIR, "floating-window.ps1");
+  if (!existsSync(script)) {
+    console.log("floating-window.ps1 is missing. Floating window skipped.");
+    return;
+  }
+  if (!eventUrl) return;
+  const shortcuts = `toggle=${prefs.shortcuts.toggle};listen=${prefs.shortcuts.listen};capture=${prefs.shortcuts.capture}`;
+  try {
+    floatProc = Bun.spawn(
+      [
+        "powershell.exe",
+        "-NoProfile",
+        "-STA",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+        script,
+        "-EventUrl",
+        eventUrl,
+        "-AlwaysOnTop",
+        prefs.alwaysOnTop ? "1" : "0",
+        "-Shortcuts",
+        shortcuts,
+      ],
+      { stdout: "ignore", stderr: "ignore", stdin: "ignore" },
+    );
+    console.log("Floating AELI window started.");
+  } catch (err) {
+    console.log(`Floating window could not start: ${(err as Error).message}`);
+  }
+}
+
+/** Write or remove the Windows startup entry. Only an explicit owner opt-in turns it on. */
+async function applyStartup(enabled: boolean): Promise<void> {
+  if (process.platform !== "win32") return;
+  const cfg = loadConfig();
+  if (!cfg) return;
+  try {
+    if (enabled) {
+      const command = IS_PACKAGED
+        ? `"${process.execPath}" --server ${cfg.server}`
+        : `"${join(BASE_DIR, "Start Laptop Companion.cmd")}"`;
+      const proc = Bun.spawn(
+        ["reg.exe", "add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "AELICompanion", "/t", "REG_SZ", "/d", command, "/f"],
+        { stdout: "ignore", stderr: "ignore" },
+      );
+      await proc.exited;
+    } else {
+      const proc = Bun.spawn(
+        ["reg.exe", "delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "AELICompanion", "/f"],
+        { stdout: "ignore", stderr: "ignore" },
+      );
+      await proc.exited;
+    }
+  } catch {
+    /* Startup change is best effort. */
+  }
+}
+
+function applySettings(raw: unknown): void {
+  const incoming = (raw ?? {}) as Partial<DesktopPrefs>;
+  const next: DesktopPrefs = {
+    floating: incoming.floating === true,
+    alwaysOnTop: incoming.alwaysOnTop !== false,
+    shortcuts: {
+      toggle: String(incoming.shortcuts?.toggle || DEFAULT_PREFS.shortcuts.toggle).slice(0, 40),
+      listen: String(incoming.shortcuts?.listen || DEFAULT_PREFS.shortcuts.listen).slice(0, 40),
+      capture: String(incoming.shortcuts?.capture || DEFAULT_PREFS.shortcuts.capture).slice(0, 40),
+    },
+    startWithWindows: incoming.startWithWindows === true,
+    captureMode: String(incoming.captureMode || "full"),
+  };
+  const cfg = loadConfig();
+  const previousStartup = prefs.startWithWindows;
+  prefs = next;
+  if (cfg) {
+    cfg.prefs = next;
+    saveConfig(cfg);
+  }
+  if (previousStartup !== next.startWithWindows) void applyStartup(next.startWithWindows);
+  if (next.floating) startFloatingWindow();
+  else stopFloatingWindow();
+}
+
+/** The companion captured a screenshot from the floating window or its shortcut. */
+async function sendScreenCapture(): Promise<void> {
+  if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
+  const shot = await captureImage();
+  if (!shot.ok) {
+    console.log(`Screen capture failed: ${shot.summary}`);
+    return;
+  }
+  const data = shot.data as { path?: string; width?: number; height?: number } | undefined;
+  if (!data?.path) return;
+  try {
+    const file = Bun.file(data.path);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const dataUrl = `data:image/png;base64,${bytes.toString("base64")}`;
+    activeSocket.send(
+      JSON.stringify({
+        type: "screen.capture",
+        imageDataUrl: dataUrl,
+        mode: prefs.captureMode === "region" || prefs.captureMode === "window" ? "full" : prefs.captureMode,
+        width: data.width ?? 0,
+        height: data.height ?? 0,
+      }),
+    );
+  } finally {
+    try {
+      rmSync(data.path, { force: true });
+    } catch {
+      /* temp file removal is best effort */
+    }
+  }
+}
+
+function startEventServer(): void {
+  if (eventServer) return;
+  const token = crypto.randomUUID().replace(/-/g, "");
+  try {
+    eventServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname !== "/event" || url.searchParams.get("token") !== token) {
+          return new Response("Not found", { status: 404 });
+        }
+        const name = url.searchParams.get("name") ?? "";
+        if (name === "listen" || name === "stop") {
+          if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+            activeSocket.send(JSON.stringify({ type: "event", name, key: name }));
+          }
+          return new Response("ok");
+        }
+        if (name === "capture") {
+          void sendScreenCapture();
+          return new Response("ok");
+        }
+        return new Response("unknown", { status: 400 });
+      },
+    });
+  } catch {
+    return;
+  }
+  eventUrl = `http://127.0.0.1:${eventServer.port}/event?token=${token}`;
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
@@ -105,6 +303,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   if (serverArg) cfg.server = serverArg;
+  prefs = { ...DEFAULT_PREFS, ...(cfg.prefs ?? {}) };
 
   connect(cfg, debug);
 }
@@ -118,10 +317,12 @@ function connect(cfg: CompanionConfig, debug: boolean): void {
   const wsUrl = `${cfg.server.replace(/^http/, "ws")}/ws?token=${encodeURIComponent(cfg.token)}&role=device`;
   let backoff = 1000;
   let closedByUs = false;
+  startEventServer();
 
   const open = () => {
     console.log(`Connecting to ${cfg.server} ...`);
     const ws = new WebSocket(wsUrl);
+    activeSocket = ws;
 
     ws.addEventListener("open", async () => {
       backoff = 1000;
@@ -134,6 +335,18 @@ function connect(cfg: CompanionConfig, debug: boolean): void {
       try {
         msg = JSON.parse(String(event.data));
       } catch {
+        return;
+      }
+      // Preferences pushed by the core: floating window, always on top, shortcuts, startup.
+      if (msg.type === "configure") {
+        if (debug) console.log("> configure", JSON.stringify(msg.settings ?? {}));
+        const wasFloating = prefs.floating;
+        const wasTop = prefs.alwaysOnTop;
+        const wasShortcuts = JSON.stringify(prefs.shortcuts);
+        applySettings(msg.settings);
+        if (debug && (wasFloating !== prefs.floating || wasTop !== prefs.alwaysOnTop || wasShortcuts !== JSON.stringify(prefs.shortcuts))) {
+          console.log("  preferences applied");
+        }
         return;
       }
       if (msg.type !== "command") return;
@@ -160,6 +373,7 @@ function connect(cfg: CompanionConfig, debug: boolean): void {
     });
 
     ws.addEventListener("close", (event) => {
+      if (activeSocket === ws) activeSocket = null;
       if (closedByUs) return;
       const wait = backoff;
       backoff = Math.min(backoff * 2, 30_000);
@@ -173,6 +387,7 @@ function connect(cfg: CompanionConfig, debug: boolean): void {
 
     process.on("SIGINT", () => {
       closedByUs = true;
+      stopFloatingWindow();
       ws.close();
       console.log("\nCompanion stopped.");
       process.exit(0);

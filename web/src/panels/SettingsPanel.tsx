@@ -8,13 +8,30 @@ import type { Provider, Settings } from "../types.ts";
 interface Props {
   settings: Settings;
   provider: Provider;
+  desktopOnline: boolean;
+  pipSupported: boolean;
+  poppedOut: boolean;
+  onPopOut: () => void;
+  onClearScreen: () => void;
   onClose: () => void;
   onChanged: () => void;
   onSignOut: () => void;
   toast: (text: string, kind?: "ok" | "error") => void;
 }
 
-export default function SettingsPanel({ settings, provider, onClose, onChanged, onSignOut, toast }: Props) {
+export default function SettingsPanel({
+  settings,
+  provider,
+  desktopOnline,
+  pipSupported,
+  poppedOut,
+  onPopOut,
+  onClearScreen,
+  onClose,
+  onChanged,
+  onSignOut,
+  toast,
+}: Props) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [busy, setBusy] = useState(false);
   const [capture, setCapture] = useState<CaptureInfo>(micCapture.captureInfo);
@@ -230,6 +247,163 @@ export default function SettingsPanel({ settings, provider, onClose, onChanged, 
           The Stop button and the Escape key always stop the voice. While AELI speaks, her own voice is ignored, so she cannot
           answer herself. A short order such as “stop”, “wait” or “be quiet” stops her, and so do clear new words that are not
           part of her answer.
+        </span>
+      </div>
+
+      <div className="section">
+        <span className="section-title">Desktop &amp; Screen Awareness</span>
+        <div className={`banner ${settings.screenAwareness ? "info" : ""}`}>
+          Screen awareness is {settings.screenAwareness ? "on" : "off (default)"}. AELI looks at the screen only when you press
+          Screen, use the companion window, or say “AELI, look at my screen”. One screenshot is taken, read, and not stored. There
+          is no continuous recording.
+        </div>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
+            checked={settings.screenAwareness}
+            onChange={(e) => update({ screenAwareness: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Screen awareness: allow one screenshot when I ask (off by default)
+        </label>
+        <div className="field">
+          <label>Capture mode</label>
+          <select
+            value={settings.screenCaptureMode}
+            onChange={(e) => update({ screenCaptureMode: e.target.value as Settings["screenCaptureMode"] })}
+          >
+            <option value="full">Full screen</option>
+            <option value="window">Application window</option>
+            <option value="region">Selected region</option>
+          </select>
+          <span className="hint">
+            In Edge and Chrome the browser asks what to share. “Selected region” then shows the snapshot so you can drag a
+            rectangle. The Windows companion shortcut captures the whole screen.
+          </span>
+        </div>
+        <div className="field">
+          <label>Vision provider</label>
+          <select
+            value={settings.visionProvider}
+            onChange={(e) => update({ visionProvider: e.target.value as Settings["visionProvider"] })}
+          >
+            <option value="auto">Auto — use what .env provides</option>
+            <option value="groq">Groq (qwen/qwen3.8-27b)</option>
+            <option value="openai">OpenAI (gpt-4o-mini, needs a key)</option>
+            <option value="openrouter">OpenRouter (set AELI_VISION_MODEL)</option>
+            <option value="custom">Custom OpenAI-compatible endpoint</option>
+            <option value="off">Off — OCR text only</option>
+          </select>
+          <span className="hint">
+            OCR uses the built-in Windows text reader. The vision model describes the picture. Keys stay on the server and are
+            never sent to the browser. To use another provider, set AELI_VISION_PROVIDER, AELI_VISION_BASE_URL,
+            AELI_VISION_MODEL and AELI_VISION_API_KEY in .env.
+          </span>
+        </div>
+        <div className="field">
+          <label>Screen context expires after</label>
+          <select
+            value={settings.screenContextMinutes}
+            onChange={(e) => update({ screenContextMinutes: Number(e.target.value) })}
+          >
+            {[1, 3, 5, 10, 30].map((m) => (
+              <option key={m} value={m}>
+                {m} minute{m === 1 ? "" : "s"}
+              </option>
+            ))}
+          </select>
+          <span className="hint">
+            Follow-up questions can use the last screenshot while it is fresh. After this time it is dropped and never treated
+            as current. Turning screen awareness off or pressing Clear drops it at once.
+          </span>
+        </div>
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <button className="btn" onClick={onClearScreen}>
+            Clear screen context
+          </button>
+          <button className="btn" onClick={onPopOut} disabled={!pipSupported} title={pipSupported ? "Open a small floating AELI window" : "Needs Microsoft Edge or Chrome"}>
+            {poppedOut ? "Pop-out is open" : "Pop Out AELI"}
+          </button>
+        </div>
+        <span className="hint">
+          {pipSupported
+            ? "Pop Out AELI opens a small always-on-top window with the same orb, microphone, Stop, screen control and captions. It shares this conversation and voice session."
+            : "Pop Out AELI needs the Document Picture-in-Picture API. Use Microsoft Edge or Chrome. The rest of AELI works here."}
+        </span>
+
+        <span className="section-title" style={{ marginTop: 10 }}>Windows companion</span>
+        <span className="hint" style={{ marginTop: 0 }}>
+          {desktopOnline
+            ? "The Windows companion is online. Changes here are sent to it at once."
+            : "The Windows companion is offline. Start Start Laptop Companion.cmd, then changes here reach it."}
+        </span>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
+            checked={settings.desktopFloating}
+            onChange={(e) => update({ desktopFloating: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Show the AELI floating window on the laptop (off by default)
+        </label>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
+            checked={settings.desktopAlwaysOnTop}
+            onChange={(e) => update({ desktopAlwaysOnTop: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Keep the floating window above other windows
+        </label>
+        <div className="row">
+          <div className="field" style={{ flex: 1 }}>
+            <label>Show / hide shortcut</label>
+            <input
+              defaultValue={settings.shortcutToggle}
+              onBlur={(e) => e.target.value.trim() !== settings.shortcutToggle && update({ shortcutToggle: e.target.value.trim() })}
+            />
+          </div>
+          <div className="field" style={{ flex: 1 }}>
+            <label>Activate listening shortcut</label>
+            <input
+              defaultValue={settings.shortcutListen}
+              onBlur={(e) => e.target.value.trim() !== settings.shortcutListen && update({ shortcutListen: e.target.value.trim() })}
+            />
+          </div>
+          <div className="field" style={{ flex: 1 }}>
+            <label>Capture screen shortcut</label>
+            <input
+              defaultValue={settings.shortcutCapture}
+              onBlur={(e) => e.target.value.trim() !== settings.shortcutCapture && update({ shortcutCapture: e.target.value.trim() })}
+            />
+          </div>
+        </div>
+        <span className="hint">
+          Use names like Ctrl, Shift, Alt, Win plus one key or F1–F12, for example Ctrl+Shift+Space. The floating window has a tray
+          icon with show, restore, minimize, listen, capture and exit. If a shortcut is already used by another app, Windows
+          refuses it; pick a different one.
+        </span>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
+            checked={settings.startWithWindows}
+            onChange={(e) => update({ startWithWindows: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Start the companion with Windows (off by default; only turns on when you tick this)
+        </label>
+        <label className="row" style={{ fontSize: 12.5, color: "var(--text-dim)" }}>
+          <input
+            type="checkbox"
+            checked={settings.voiceCaptions}
+            onChange={(e) => update({ voiceCaptions: e.target.checked })}
+            style={{ width: 16, accentColor: "#4fe6ff" }}
+          />
+          Voice captions on the main screen and pop-out (off by default; needs “Speak replies aloud”)
+        </label>
+        <span className="hint">
+          AELI never enables automatic startup, screen capture or the floating window without your consent. The same caption
+          switch is in Listening above.
         </span>
       </div>
 

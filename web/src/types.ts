@@ -27,6 +27,18 @@ export interface Settings {
   voiceInterruption: boolean;
   autoListening: boolean;
   confirmSensitive: boolean;
+  /** Master switch for screen awareness. Off by default. */
+  screenAwareness: boolean;
+  screenCaptureMode: "full" | "window" | "region";
+  visionProvider: "auto" | "groq" | "openai" | "openrouter" | "custom" | "off";
+  screenContextMinutes: number;
+  /** Native Windows companion floating window preferences. */
+  desktopFloating: boolean;
+  desktopAlwaysOnTop: boolean;
+  shortcutToggle: string;
+  shortcutListen: string;
+  shortcutCapture: string;
+  startWithWindows: boolean;
   addressAs: string;
   location: string;
   creator: string;
@@ -138,6 +150,30 @@ export interface TurnMessage {
   error?: boolean;
 }
 
+export interface ScreenStatus {
+  active: boolean;
+  id: string;
+  capturedAt: number;
+  expiresAt: number;
+  mode: string;
+  source: string;
+  width: number;
+  height: number;
+  ocrText: string;
+  description: string;
+  hasOcr: boolean;
+  hasVision: boolean;
+  ocrError: string;
+  visionError: string;
+}
+
+export interface VisionInfo {
+  provider: string;
+  model: string;
+  configured: boolean;
+  baseUrl: string;
+}
+
 export interface Bootstrap {
   owner: string;
   settings: Settings;
@@ -151,4 +187,6 @@ export interface Bootstrap {
   moduleItems: ModuleItem[];
   audit: AuditEntry[];
   capabilities: { desktopTools: string[] };
+  screen: ScreenStatus;
+  vision: VisionInfo;
 }

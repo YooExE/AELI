@@ -7,6 +7,7 @@ import { getSettings, type Settings } from "./settings.ts";
 import { addModuleItem, listModuleItems } from "./modules.ts";
 import { weatherReport } from "./weather.ts";
 import { readPage, webSearch } from "./web.ts";
+import { screenAllowed } from "./screen.ts";
 
 export type Risk = "safe" | "sensitive" | "destructive";
 
@@ -18,17 +19,22 @@ export interface ToolDef {
   device?: "desktop";
   /** Which owner-granted access switch this tool needs. */
   access?: keyof Settings["access"];
+  /** 
+   * Consequential actions need an explicit yes from the owner before they run.
+   */
+  confirm?: boolean;
   params: Record<string, { type: "string" | "number" | "boolean"; description: string; required?: boolean }>;
 }
 
 export const TOOLS: ToolDef[] = [
   {
     name: "open_app",
-    description: "Launch an application on the owner's Windows laptop.",
+    description:
+      "Launch an approved application on the owner's Windows laptop. Approved names: calculator, file explorer, vs code, notepad, paint, edge, chrome. Nothing else can be launched.",
     risk: "sensitive",
     device: "desktop",
     access: "apps",
-    params: { target: { type: "string", description: "Application name, for example 'Visual Studio Code' or 'chrome'.", required: true } },
+    params: { target: { type: "string", description: "Approved app: calculator, file explorer, vs code, notepad, paint, edge or chrome.", required: true } },
   },
   {
     name: "switch_app",
@@ -48,11 +54,13 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "open_path",
-    description: "Open a folder or file in its default application.",
+    description:
+      "Open a file or folder that the owner chose, inside Desktop, Documents, Downloads or Pictures. Program and script files are refused. Needs owner confirmation.",
     risk: "sensitive",
+    confirm: true,
     device: "desktop",
     access: "files",
-    params: { path: { type: "string", description: "Absolute path on the laptop.", required: true } },
+    params: { path: { type: "string", description: "Absolute path on the laptop inside Desktop, Documents, Downloads or Pictures.", required: true } },
   },
   {
     name: "open_url",
@@ -99,11 +107,22 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "screenshot",
-    description: "Take a screenshot on the laptop and save it.",
+    description: "Take a screenshot on the laptop and save it. Needs Screen awareness turned on.",
     risk: "sensitive",
     device: "desktop",
     access: "screen",
     params: {},
+  },
+  {
+    name: "show_notification",
+    description: "Show a notification on the owner's Windows laptop (title and short message).",
+    risk: "sensitive",
+    device: "desktop",
+    access: "apps",
+    params: {
+      title: { type: "string", description: "Short title, default AELI." },
+      message: { type: "string", description: "The notification text, up to 200 characters.", required: true },
+    },
   },
   {
     name: "system_info",
@@ -237,6 +256,70 @@ export const TOOLS: ToolDef[] = [
   },
 ];
 
+/** Strict allowlist for launching applications. The model can only pick one of these. */
+const ALLOWED_APPS: Record<string, string> = {
+  calculator: "calculator",
+  calc: "calculator",
+  fileexplorer: "file_explorer",
+  explorer: "file_explorer",
+  files: "file_explorer",
+  vscode: "vscode",
+  code: "vscode",
+  visualstudiocode: "vscode",
+  notepad: "notepad",
+  paint: "paint",
+  mspaint: "paint",
+  edge: "edge",
+  microsoftedge: "edge",
+  chrome: "chrome",
+  googlechrome: "chrome",
+};
+
+export function allowedApp(target: string): string | null {
+  const key = target.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return ALLOWED_APPS[key] ?? null;
+}
+
+/** Program, script and shortcut files cannot be opened through open_path. */
+const BLOCKED_EXT = /\.(exe|bat|cmd|com|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|reg|hta|cpl|jar|appref-ms|url|scf|inf|gadget|dll)$/i;
+
+/** Only files under the owner's own Desktop, Documents, Downloads or Pictures. */
+export function safeUserPath(raw: string): { ok: boolean; path: string; reason?: string } {
+  const p = raw.trim().replace(/^"|"$/g, "");
+  if (!p) return { ok: false, path: p, reason: "No path was given." };
+  if (p.includes("..") || !/^[A-Za-z]:[\\/]/.test(p)) {
+    return { ok: false, path: p, reason: "Use a full path inside Desktop, Documents, Downloads or Pictures." };
+  }
+  if (BLOCKED_EXT.test(p)) {
+    return { ok: false, path: p, reason: "Program, script and shortcut files cannot be opened this way." };
+  }
+  const home = (process.env.USERPROFILE ?? "").replace(/\\/g, "/").toLowerCase().replace(/\/$/, "");
+  const norm = p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (!home) return { ok: false, path: p, reason: "The user folder is not known on this computer." };
+  const roots = ["desktop", "documents", "downloads", "pictures", "onedrive/desktop", "onedrive/documents", "onedrive/pictures"];
+  if (!roots.some((root) => norm.startsWith(`${home}/${root}/`) || norm === `${home}/${root}`)) {
+    return { ok: false, path: p, reason: "That path is outside Desktop, Documents, Downloads and Pictures." };
+  }
+  return { ok: true, path: p };
+}
+
+function pendingSummary(name: string, args: Record<string, unknown>): string {
+  switch (name) {
+    case "close_app":
+      return `Close ${asString(args.target, "an application")}`;
+    case "open_path":
+      return `Open ${asString(args.path, "a file")}`;
+    case "send_whatsapp":
+      return `Send a WhatsApp message to ${asString(args.phone, "a number")}`;
+    case "type_text":
+      return `Type text into the front window: "${asString(args.text).slice(0, 60)}"`;
+    case "press_keys":
+      return `Press ${asString(args.keys)} in the front window`;
+    default:
+      return `Run ${name} on ${asString(args.target ?? args.path ?? args.url ?? "the laptop")}`;
+  }
+}
+
 const ACCESS_LABEL: Record<keyof Settings["access"], string> = {
   weather: "weather",
   web: "web search",
@@ -322,6 +405,9 @@ export async function executeTool(
   if (def.risk === "destructive" && !opts.confirmed) {
     return { ok: false, summary: `This needs your confirmation first.`, needsConfirmation: true };
   }
+  if (def.confirm === true && !opts.confirmed) {
+    return { ok: false, summary: `This needs your confirmation first.`, needsConfirmation: true };
+  }
 
   switch (name) {
     case "open_app":
@@ -335,13 +421,32 @@ export async function executeTool(
     case "mute_system":
     case "screenshot":
     case "system_info": {
+      // Validate the request before it reaches the companion.
+      if (name === "open_url" && !/^https?:\/\//i.test(asString(args.url))) {
+        return { ok: false, summary: "Only http and https links can be opened." };
+      }
+      if (name === "open_app") {
+        const requested = asString(args.target);
+        const canonical = allowedApp(requested);
+        if (!canonical) {
+          return {
+            ok: false,
+            summary: `"${requested}" is not on the approved app list. AELI can open Calculator, File Explorer, VS Code, Notepad, Paint, Edge or Chrome.`,
+          };
+        }
+        args = { target: canonical };
+      }
+      if (name === "open_path") {
+        const checked = safeUserPath(asString(args.path));
+        if (!checked.ok) return { ok: false, summary: checked.reason ?? "That path is not allowed." };
+        args = { path: checked.path };
+      }
+      if (name === "screenshot" && !screenAllowed()) {
+        return { ok: false, summary: "Screen awareness is off. Turn it on in Settings, section Desktop and Screen Awareness." };
+      }
       const { deviceId, error } = desktopOrFail();
       if (error || !deviceId) return { ok: false, summary: error ?? "No device." };
-      if (name === "open_url") {
-        const url = asString(args.url);
-        if (!/^https?:\/\//i.test(url)) return { ok: false, summary: "Only http and https links can be opened." };
-        return desktopTool(deviceId, name, { url });
-      }
+      if (name === "open_url") return desktopTool(deviceId, name, { url: asString(args.url) });
       if (name === "set_volume") {
         const level = Math.max(0, Math.min(100, Math.round(asNumber(args.level))));
         return desktopTool(deviceId, name, { level });
@@ -447,6 +552,15 @@ export async function executeTool(
       const keys = asString(args.keys).slice(0, 60);
       if (!keys) return { ok: false, summary: "There is no key to press." };
       return desktopTool(deviceId, "press_keys", { keys });
+    }
+
+    case "show_notification": {
+      const { deviceId, error } = desktopOrFail();
+      if (error || !deviceId) return { ok: false, summary: error ?? "No device." };
+      const message = asString(args.message).replace(/\s+/g, " ").trim().slice(0, 200);
+      if (!message) return { ok: false, summary: "The notification text is empty." };
+      const title = asString(args.title).replace(/\s+/g, " ").trim().slice(0, 60) || "AELI";
+      return desktopTool(deviceId, "notify", { title, message });
     }
 
     case "list_routines":

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 
 // In a packaged build these live next to the executable, not inside it.
 import { BASE_DIR } from "../server/runtime.ts";
@@ -52,13 +53,43 @@ function cleanTarget(value: unknown): string {
     .slice(0, 160);
 }
 
+/** Strict allowlist for launching applications. Nothing else can be started. */
+const ALLOWED_APPS: Record<string, string> = {
+  calculator: "calculator",
+  calc: "calculator",
+  fileexplorer: "file_explorer",
+  explorer: "file_explorer",
+  files: "file_explorer",
+  vscode: "vscode",
+  code: "vscode",
+  visualstudiocode: "vscode",
+  notepad: "notepad",
+  paint: "paint",
+  mspaint: "paint",
+  edge: "edge",
+  microsoftedge: "edge",
+  chrome: "chrome",
+  googlechrome: "chrome",
+};
+
+export function allowedApp(target: unknown): string | null {
+  const key = cleanTarget(target).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return ALLOWED_APPS[key] ?? null;
+}
+
 export async function openApp(target: unknown): Promise<ActionResult> {
-  const t = cleanTarget(target);
-  if (!t) return { ok: false, summary: "No application name was given." };
-  const res = await runScript("launch.ps1", ["-Target", t], 30_000);
+  const requested = cleanTarget(target);
+  if (!requested) return { ok: false, summary: "No application name was given." };
+  const canonical = allowedApp(requested);
+  if (!canonical) {
+    return {
+      ok: false,
+      summary: `"${requested}" is not on the approved app list. Approved apps: Calculator, File Explorer, VS Code, Notepad, Paint, Edge, Chrome.`,
+    };
+  }
+  const res = await runScript("launch.ps1", ["-Target", canonical, "-Allowlisted"], 30_000);
   if (!res.ok) return res;
-  const data = res.data as { summary?: string } | undefined;
-  return { ok: true, summary: data?.summary ?? `Opened ${t}.`, data: res.data };
+  return { ok: true, summary: res.summary || "Done.", data: res.data };
 }
 
 export async function switchApp(target: unknown): Promise<ActionResult> {
@@ -73,11 +104,31 @@ export async function closeApp(target: unknown): Promise<ActionResult> {
   return runScript("close.ps1", ["-Target", t]);
 }
 
+const BLOCKED_EXT = /\.(exe|bat|cmd|com|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|reg|hta|cpl|jar|appref-ms|url|scf|inf|gadget|dll)$/i;
+
+/** Only owner-chosen files inside Desktop, Documents, Downloads or Pictures. */
+export function safeUserPath(raw: unknown): { ok: boolean; path: string; reason?: string } {
+  const p = String(raw ?? "").trim().replace(/^"|"$/g, "");
+  if (!p) return { ok: false, path: p, reason: "No path was given." };
+  if (p.includes("..") || !/^[A-Za-z]:[\\/]/.test(p)) {
+    return { ok: false, path: p, reason: "Use a full path inside Desktop, Documents, Downloads or Pictures." };
+  }
+  if (BLOCKED_EXT.test(p)) {
+    return { ok: false, path: p, reason: "Program, script and shortcut files cannot be opened this way." };
+  }
+  const home = homedir().replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+  const norm = p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const roots = ["desktop", "documents", "downloads", "pictures", "onedrive/desktop", "onedrive/documents", "onedrive/pictures"];
+  if (!roots.some((root) => norm.startsWith(`${home}/${root}/`) || norm === `${home}/${root}`)) {
+    return { ok: false, path: p, reason: "That path is outside Desktop, Documents, Downloads and Pictures." };
+  }
+  return { ok: true, path: p };
+}
+
 export async function openPath(path: unknown): Promise<ActionResult> {
-  const p = String(path ?? "").trim();
-  if (!p) return { ok: false, summary: "No path was given." };
-  if (p.includes("..")) return { ok: false, summary: "Relative paths with '..' are not allowed." };
-  return runScript("open-path.ps1", ["-Path", p]);
+  const checked = safeUserPath(path);
+  if (!checked.ok) return { ok: false, summary: checked.reason ?? "That path is not allowed." };
+  return runScript("open-path.ps1", ["-Path", checked.path]);
 }
 
 export async function openUrl(url: unknown): Promise<ActionResult> {
@@ -137,6 +188,24 @@ export async function screenshot(): Promise<ActionResult> {
   return { ok: true, summary: "Screenshot saved to data/screenshots.", data: { path: data?.path } };
 }
 
+export async function notify(title: unknown, message: unknown): Promise<ActionResult> {
+  const t = cleanTarget(title) || "AELI";
+  const m = cleanTarget(message).slice(0, 200);
+  if (!m) return { ok: false, summary: "The notification text is empty." };
+  return runScript("notify.ps1", ["-Title", t, "-Message", m], 15_000);
+}
+
+/** Capture one screenshot as a scaled PNG for screen awareness. */
+export async function captureImage(): Promise<ActionResult> {
+  const dir = join(tmpdir(), "aeli-capture");
+  mkdirSync(dir, { recursive: true });
+  const res = await runScript("capture.ps1", ["-OutDir", dir, "-MaxWidth", "1280"], 30_000);
+  if (!res.ok) return res;
+  const data = res.data as { path?: string; width?: number; height?: number } | undefined;
+  if (!data?.path) return { ok: false, summary: "The screenshot file was not created." };
+  return { ok: true, summary: res.summary || "Captured the screen.", data: { path: data.path, width: data.width ?? 0, height: data.height ?? 0 } };
+}
+
 export async function systemInfo(): Promise<ActionResult> {
   const res = await runScript("sysinfo.ps1", []);
   if (!res.ok) return res;
@@ -188,6 +257,8 @@ export async function capabilities(): Promise<Record<string, unknown>> {
       "type_text",
       "press_keys",
       "send_whatsapp",
+      "notify",
+      "capture_image",
     ],
     systemInfoOk: info.ok,
   };
@@ -215,6 +286,10 @@ export function dispatch(action: string, args: Record<string, unknown>): Promise
       return muteSystem(args.muted);
     case "screenshot":
       return screenshot();
+    case "notify":
+      return notify(args.title, args.message);
+    case "capture_image":
+      return captureImage();
     case "system_info":
       return systemInfo();
     case "type_text":

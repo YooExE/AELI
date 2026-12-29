@@ -26,14 +26,16 @@ import {
   listConversations,
 } from "./conversations.ts";
 import { addMemory, deleteMemory, ensureIdentity, listMemories, updateMemory } from "./memory.ts";
-import { getSettings, saveSettings } from "./settings.ts";
+import { DESKTOP_KEYS, desktopSettings, getSettings, saveSettings } from "./settings.ts";
+import { captureAndAnalyze, clearScreenContext, currentScreenStatus, screenAllowed } from "./screen.ts";
+import { visionInfo } from "./ai/vision.ts";
 import { runTurn, stopTurn } from "./ai/chat.ts";
 import { IS_PACKAGED } from "./runtime.ts";
 import { providerInfo } from "./ai/provider.ts";
 import { ensureLocalEngine } from "./ai/local-engine.ts";
 import { TOOLS, executeTool } from "./tools.ts";
 import { addPending, listPending, peekPending, takePending } from "./actions.ts";
-import { callDevice, deviceSummary, logDeviceAction, registerSocket, resolveDeviceResult, unregisterSocket, type WsData } from "./devices/hub.ts";
+import { broadcast, callDevice, configureDevices, deviceSummary, logDeviceAction, registerSocket, resolveDeviceResult, unregisterSocket, type WsData } from "./devices/hub.ts";
 import { deleteRoutine, listRoutines, runRoutine, saveRoutine } from "./automation.ts";
 import { addModuleItem, deleteModuleItem, listModuleItems, updateModuleItem } from "./modules.ts";
 import { db } from "./db.ts";
@@ -231,6 +233,8 @@ const server = Bun.serve<WsData>({
         moduleItems: listModuleItems(),
         audit: listAudit(60),
         capabilities: { desktopTools: TOOLS.filter((t) => t.device).map((t) => t.name) },
+        screen: currentScreenStatus(),
+        vision: visionInfo(),
       });
     }
 
@@ -256,6 +260,10 @@ const server = Bun.serve<WsData>({
       const patch = await body<Record<string, unknown>>(req);
       const settings = saveSettings(patch);
       audit(owner.username, "settings.update", Object.keys(patch));
+      // Desktop and shortcut preferences go to the companion at once.
+      if (Object.keys(patch).some((key) => (DESKTOP_KEYS as readonly string[]).includes(key))) {
+        configureDevices(desktopSettings(settings));
+      }
       return json(settings);
     }
 
@@ -357,6 +365,30 @@ const server = Bun.serve<WsData>({
       return json({ ok: true });
     }
 
+    // ---------- Screen awareness (owner-initiated only) ----------
+    if (path === "/api/screen/status" && req.method === "GET") {
+      return json({ allowed: screenAllowed(), status: currentScreenStatus(), vision: visionInfo() });
+    }
+    if (path === "/api/screen/capture" && req.method === "POST") {
+      if (!screenAllowed()) {
+        return fail("Screen awareness is off. Turn it on in Settings, section Desktop and Screen Awareness.", 403);
+      }
+      const input = await body<{ imageDataUrl?: string; mode?: string; width?: number; height?: number }>(req);
+      const outcome = await captureAndAnalyze({
+        imageDataUrl: String(input.imageDataUrl ?? ""),
+        mode: input.mode,
+        source: "browser",
+        width: input.width,
+        height: input.height,
+      });
+      return json(outcome, outcome.ok ? 200 : outcome.error?.startsWith("Screen awareness is off") ? 403 : 422);
+    }
+    if (path === "/api/screen/clear" && req.method === "POST") {
+      clearScreenContext();
+      audit(owner.username, "screen.clear", {});
+      return json({ ok: true, status: currentScreenStatus() });
+    }
+
     if (path === "/api/tools" && req.method === "GET") return json(TOOLS);
     if (path === "/api/audit" && req.method === "GET") return json(listAudit(300));
 
@@ -416,6 +448,40 @@ const server = Bun.serve<WsData>({
             data.deviceId ?? "",
           );
           socket.send(JSON.stringify({ type: "welcome", deviceId: data.deviceId }));
+          // Send the current floating-window and shortcut preferences.
+          socket.send(JSON.stringify({ type: "configure", settings: desktopSettings() }));
+          broadcast({ type: "devices.changed" }, "owner");
+        } else if (msg.type === "event") {
+          // Companion shortcut or floating window asked for something.
+          const name = String(msg.name ?? "");
+          if (name === "listen" || name === "stop") {
+            broadcast({ type: "companion." + name }, "owner");
+          }
+        } else if (msg.type === "screen.capture") {
+          // The companion captured one screenshot on the owner's command.
+          const deviceId = data.deviceId ?? "device";
+          void (async () => {
+            if (!screenAllowed()) {
+              broadcast(
+                { type: "screen.blocked", error: "Screen awareness is off. Turn it on in Settings, section Desktop and Screen Awareness." },
+                "owner",
+              );
+              return;
+            }
+            const outcome = await captureAndAnalyze({
+              imageDataUrl: String(msg.imageDataUrl ?? ""),
+              mode: String(msg.mode ?? "full"),
+              source: "companion",
+              width: Number(msg.width) || 0,
+              height: Number(msg.height) || 0,
+            }).catch((err) => ({ ok: false, status: currentScreenStatus(), error: (err as Error).message }));
+            if (outcome.ok) {
+              logDeviceAction(deviceId, "screen_capture", { mode: msg.mode }, { ok: true, summary: "Screen captured for analysis." });
+              broadcast({ type: "screen.updated", status: outcome.status, autoAsk: true }, "owner");
+            } else {
+              broadcast({ type: "screen.blocked", error: outcome.error ?? "I could not read the screen." }, "owner");
+            }
+          })();
         } else if (msg.type === "result" && typeof msg.callId === "string") {
           const result = {
             ok: Boolean(msg.ok),

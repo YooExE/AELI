@@ -2299,3 +2299,418 @@ select:focus {
     font-size: 11.5px;
   }
 }
+
+/* ---------- pop-out and screen awareness ---------- */
+
+.top-action {
+  border: 1px solid rgba(130, 160, 190, 0.26);
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(226, 238, 250, 0.82);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s, color 0.18s, border-color 0.18s;
+}
+
+.top-action:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+.topbar {
+  flex-wrap: wrap;
+}
+
+.topbar-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.screen-bar {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(8, 12, 18, 0.86);
+  border: 1px solid rgba(120, 150, 180, 0.22);
+  color: rgba(235, 245, 255, 0.82);
+  font-size: 11.5px;
+  backdrop-filter: blur(10px);
+}
+
+.screen-bar.pip {
+  position: static;
+  transform: none;
+  max-width: 100%;
+  border-radius: 14px;
+  font-size: 10.5px;
+  padding: 5px 8px;
+}
+
+.screen-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4a5563;
+  flex: none;
+}
+
+.screen-dot.on {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+  animation: screenPulse 1.2s ease-in-out infinite;
+}
+
+.screen-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 62vw;
+}
+
+.screen-bar.pip .screen-text {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.screen-btn {
+  border: 1px solid rgba(130, 160, 190, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e8f1fa;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.screen-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.screen-btn.primary {
+  border-color: rgba(79, 230, 255, 0.5);
+  color: #bff4ff;
+}
+
+.screen-btn.danger {
+  border-color: rgba(251, 113, 133, 0.5);
+  color: #ffc4cd;
+}
+
+@keyframes screenPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.region-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(2, 4, 7, 0.82);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 20px;
+}
+
+.region-head {
+  font-size: 13px;
+  color: #dce8f3;
+  text-align: center;
+}
+
+.region-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 90vw;
+  max-height: 74vh;
+  line-height: 0;
+  border: 1px solid rgba(130, 160, 190, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.region-frame img {
+  display: block;
+  max-width: 90vw;
+  max-height: 74vh;
+  width: auto;
+  height: auto;
+  user-select: none;
+  pointer-events: none;
+}
+
+.region-layer {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.region-box {
+  position: absolute;
+  border: 1.5px solid #4fe6ff;
+  background: rgba(79, 230, 255, 0.14);
+  box-shadow: 0 0 0 9999px rgba(2, 4, 7, 0.35);
+}
+
+.region-actions {
+  display: flex;
+  gap: 10px;
+}
+
+/* ---------- Document Picture-in-Picture window ---------- */
+
+.pip-doc,
+.pip-body {
+  height: 100%;
+  margin: 0;
+  background: #05080c;
+  color: #ebf5ff;
+}
+
+.pip-body {
+  overflow: hidden;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+.pip-root {
+  height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  background: radial-gradient(circle at 50% 28%, rgba(30, 48, 66, 0.55), #05080c 65%);
+  color: #ebf5ff;
+}
+
+.pip-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pip-mark {
+  font-size: 12px;
+  letter-spacing: 0.42em;
+  color: #f6f8fb;
+  font-weight: 500;
+}
+
+.pip-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: rgba(220, 235, 250, 0.7);
+  white-space: nowrap;
+}
+
+.pip-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4a5563;
+  display: inline-block;
+}
+
+.pip-status.listening i {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+}
+
+.pip-status.speaking i {
+  background: #e9f2fa;
+  box-shadow: 0 0 8px rgba(235, 245, 255, 0.6);
+}
+
+.pip-status.thinking i,
+.pip-status.executing i,
+.pip-status.analysing i {
+  background: #4fe6ff;
+}
+
+.pip-status.error i {
+  background: #fb7185;
+}
+
+.pip-orb {
+  flex: 1;
+  min-height: 90px;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pip-orb .orb-canvas {
+  width: min(100%, 190px);
+  height: auto;
+  aspect-ratio: 1;
+  max-width: 190px;
+  max-height: 190px;
+}
+
+.pip-caption {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.pip-caption .voice-lines {
+  margin: 0;
+  max-width: 100%;
+}
+
+.pip-caption .voice-line {
+  font-size: 12.5px;
+}
+
+.pip-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: rgba(235, 245, 255, 0.42);
+}
+
+.pip-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.pip-btn {
+  min-width: 68px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(130, 160, 190, 0.3);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e8f1fa;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.pip-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.pip-btn.on {
+  border-color: #4fe6ff;
+  color: #bff4ff;
+}
+
+.pip-btn.danger {
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #ffc4cd;
+}
+
+.pip-foot {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pip-link {
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: rgba(190, 215, 235, 0.55);
+  font-size: 10.5px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pip-link:hover {
+  color: #dcebf7;
+}
+
+@media (max-width: 760px) {
+  .top-action {
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+
+  .topbar-right {
+    gap: 10px;
+  }
+}
+
+/* PiP window: keep one compact column centred at any window size. */
+.pip-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pip-root {
+  width: 100%;
+  max-width: 460px;
+  height: 100%;
+  max-height: 760px;
+  margin: 0 auto;
+}
+
+.pip-notice {
+  margin: 0;
+  width: 100%;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #ffd2d8;
+}
+
+/* Settings readability: checkbox rows keep normal sentence case, and loose
+   hints in a section get the same small muted style as hints in a field. */
+.section > label.row {
+  font-size: 12.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-dim);
+  line-height: 1.45;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.section > label.row > input[type="checkbox"] {
+  flex: none;
+  margin-top: 2px;
+}
+
+.section > .hint {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  line-height: 1.5;
+}

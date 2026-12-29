@@ -118,8 +118,8 @@ export default function DevicesPanel({ devices, provider, onClose, onChanged, to
         <span className="section-title">What the companion can do</span>
         <p className="empty" style={{ padding: 0 }}>
           {desktopOnline
-            ? "Launch and focus applications, open files, folders and links, search files, control media, set volume, mute, take screenshots and read system information. Closing an application needs your confirmation."
-            : "The Windows companion provides application launch, file search, media and volume control, screenshots and system information once it is connected."}
+            ? "Launch approved applications only (Calculator, File Explorer, VS Code, Notepad, Paint, Edge, Chrome), open links, search files, control media, set volume, mute, show notifications, take screenshots, capture the screen for screen awareness, and run the floating window with a tray icon and global shortcuts. Closing an application, opening a file and sending a message need your confirmation. There is no shell and no administrator access."
+            : "The Windows companion provides approved app launch, file search, media and volume control, notifications, screenshots, screen capture for screen awareness and the floating window once it is connected."}
         </p>
         <p className="empty" style={{ padding: 0 }}>
           The companion uses a fixed action list. It never runs shell text sent from the network.

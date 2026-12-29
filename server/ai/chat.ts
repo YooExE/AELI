@@ -4,6 +4,7 @@ import { TOOLS, executeTool, localCommand, toolsForLlm } from "../tools.ts";
 import { addPending } from "../actions.ts";
 import { audit } from "../audit.ts";
 import { onlineDesktop } from "../devices/hub.ts";
+import { screenContextText } from "../screen.ts";
 import { analysisPrompt, needsAnalysis, systemPrompt, timeNote } from "./persona.ts";
 import { complete, providerInfo, streamChat, type ChatMessage } from "./provider.ts";
 
@@ -91,6 +92,13 @@ async function* turnBody(input: {
         content: m.content.length > 900 ? `${m.content.slice(0, 900)} …` : m.content,
       })),
   ];
+
+  // Fresh, owner-authorized screen context, when one exists. It is a past
+  // capture with a time stamp and an expiry, never a live view.
+  const screenContext = screenContextText();
+  if (screenContext) {
+    history.splice(1, 0, { role: "system", content: screenContext });
+  }
 
   // Short styles stop the model sooner, so the reply ends sooner.
   const maxTokens = settings.responseStyle === "brief" ? 400 : settings.responseStyle === "detailed" ? 1600 : 800;
@@ -182,8 +190,19 @@ async function* turnBody(input: {
         args = {};
       }
 
-      if (def?.risk === "destructive") {
-        const pending = addPending(call.name, args, `Run ${call.name} on ${String(args.target ?? args.path ?? args.url ?? "the laptop")}`, "destructive");
+      if (def?.risk === "destructive" || def?.confirm === true) {
+        const label = String(args.target ?? args.path ?? args.url ?? args.phone ?? "the laptop").slice(0, 80);
+        const summary =
+          call.name === "open_path"
+            ? `Open ${label}`
+            : call.name === "send_whatsapp"
+              ? `Send a WhatsApp message to ${label}`
+              : call.name === "type_text"
+                ? "Type text into the front window"
+                : call.name === "press_keys"
+                  ? `Press ${String(args.keys ?? "a key")} in the front window`
+                  : `Run ${call.name} on ${label}`;
+        const pending = addPending(call.name, args, summary, "destructive");
         yield { type: "confirm", action: { id: pending.id, tool: pending.tool, summary: pending.summary, args: pending.args } };
         history.push({ role: "tool", tool_call_id: call.id, content: "Waiting for the owner to confirm. Do not claim it executed." });
         needsStop = true;

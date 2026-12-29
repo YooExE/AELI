@@ -70,7 +70,12 @@ To uninstall, close AELI and delete the folder.
 | Wake and sleep | Works | Turn the mic on once. While asleep only the wake word acts, and other speech is ignored. After waking, every sentence is a request until you say "go to sleep", "stop listening" or "goodbye" |
 | Voice activation | On by default | Can be turned off in Settings for an always-listening conversation mode |
 | Voice output | Works | Local system voices, soft feminine voice chosen automatically, speed and pitch control. The name is spoken "Ay-lee" |
-| Voice captions | Works, off by default | Settings → Listening → Voice captions. Shows the spoken answer as small lines at the bottom, one line at a time, and fades them after she stops. The full text always stays in the conversation history |
+| Voice captions | Works in Edge; off by default | Settings → Listening → Voice captions. Shows the spoken answer as small lines at the bottom, one line at a time, and fades them after she stops. The full text always stays in the conversation history. The same switch also shows captions in the pop-out window. Tested in Edge 159: the pop-out showed the same caption line as the main window at the same time. Audible speech was not tested |
+| Pop Out AELI | Works in Edge; Chrome not tested | **Pop Out AELI** button (top bar or Settings) uses the Document Picture-in-Picture API. The small floating window shows the same orb, microphone, Stop, screen control and optional captions. It renders the same React state through a portal, so it shares the conversation, voice engine and microphone. Tested in Edge 159: open, Back to AELI, Close pop-out, shared captions, shared screen bar and capture from the pop-out. Edge ignores the requested size and opens the window large; use **Compact size** in the pop-out footer to resize it to 380×600. Other browsers get a clear message |
+| Screen awareness | Works in Edge; off by default | Settings → **Desktop & Screen Awareness**. AELI takes one screenshot only when you press **Screen**, use the companion, or say “AELI, look at my screen”. Modes: full screen, application window, selected region. A visible bar shows the capture with Stop, Refresh and Clear. No continuous recording. Tested in Edge 159: all three modes, region drag, Cancel, Use this region, Refresh and Clear. The normal browser share picker was not clicked through in the test: Edge was set to auto-select the AELI window. The Windows shortcut captures the whole screen |
+| Screen understanding | OCR works in Edge; vision tested by API | Windows built-in OCR reads the text; OCR was tested in Edge with the vision model off. A vision model describes the picture. On this project's Groq key, `qwen/qwen3.8-27b` read a test image correctly. Vision through the browser share flow was not tested. Screen text and description stay in memory for follow-up questions for 5 minutes by default, then expire. The image is not stored |
+| Approved Windows actions | Built; companion UI not yet tested on a desktop | Launch only Calculator, File Explorer, VS Code, Notepad, Paint, Edge or Chrome. Open owner-chosen files inside Desktop, Documents, Downloads or Pictures. Show notifications. Opening a file, closing an app and sending a message need your confirmation. No shell and no administrator rights |
+| Floating Windows companion | Built; window and hotkeys self-test only | Optional always-on-top, draggable, resizable window with tray icon (show, hide, restore, minimize, listen, capture, exit) and global shortcuts: Ctrl+Shift+Space (show/hide), Ctrl+Shift+A (listen), Ctrl+Shift+S (capture screen). Off until you enable it in Settings |
 | Voice interruption | Works | While AELI talks, her own words are ignored, so she cannot answer herself. A short order such as "stop", "wait" or "be quiet" stops her, and so do clear new words that are not part of her answer. The Stop button, a tap on the halo and the Escape key also stop her. Turn it off in Settings |
 | Echo prevention | Works | One microphone pipeline with echo cancellation and noise suppression when the browser has them. While she speaks, her own words are matched against the reply and dropped |
 | Manual stop | Works | The halo, the Escape key, and "stop speaking" stop the voice and the request. Stop also tells the core to stop, so a device action cannot run after you stop |
@@ -83,7 +88,7 @@ To uninstall, close AELI and delete the folder.
 | Memory | Works | SQLite on this machine, eight categories, view, edit, delete, disable, export |
 | Conversations | Works | Stored locally, list, reopen, delete |
 | Device pairing | Works | One-time six digit code, hashed device token |
-| Windows companion | Works | Real PowerShell actions, tested on Windows 11 ARM64 |
+| Windows companion | Works | Real PowerShell actions, tested on Windows 11 ARM64. Now also sends the floating window settings, hotkey events and one-shot screen captures over the same secure device WebSocket |
 | WhatsApp sending | Partial | Opens the chat with the message and presses Enter when the WhatsApp window is in front. Needs WhatsApp Desktop. Reading chats is not built |
 | Routines | Works | Ordered steps, stops at the first real failure |
 | Modules | Works | Academics, fitness, cybersecurity, projects, productivity |
@@ -93,6 +98,28 @@ To uninstall, close AELI and delete the folder.
 
 AELI never prints "done" for an action it did not complete. Every result you see comes from the
 device that ran the action.
+
+---
+
+## Real browser test
+
+Tested on 29 December 2026 in Microsoft Edge 159 on Windows 11 ARM64, with a temporary data folder:
+
+- The main interface, the **Pop Out AELI** window, and the **Compact size** link (real mouse click: 380×600 outer).
+- Shared state between the main window and the pop-out: caption lines, screen bar, mode and countdown, Refresh and Clear.
+- **Settings → Desktop & Screen Awareness**: Screen awareness on and off, capture mode, vision provider, context expiry, shortcuts, floating-window switch and voice captions.
+- **Screen** in full screen, application window and selected region mode. In region mode: the snapshot, a real mouse drag, **Use this region**, **Cancel**, and the cropped result.
+- **Screen** in the pop-out, and **Clear** and **Close pop-out**.
+- OCR ran on this machine. The vision model was set to **Off**, and replies used a local mock model, so no screen text left the machine during the browser test.
+
+Not tested in that pass:
+
+- Chrome.
+- The normal browser share picker, and the one-tap **Share screen** fallback message.
+- The microphone, the speaker and audible speech. The **Mic**, **Stop** and orb controls in the pop-out were not pressed, to avoid opening the real microphone.
+- The vision model through the browser.
+- The companion floating window and tray on screen; only the self-test ran.
+- The packaged release folder.
 
 ---
 
@@ -121,6 +148,35 @@ To make the no-Bun Windows folder:
 ```bash
 bun run package:win
 ```
+
+## Screen awareness and vision
+
+Screen awareness is **off by default**. Turn it on in **Settings → Desktop & Screen Awareness**. AELI then looks at the
+screen only when you ask: the **Screen** button in the main window or pop-out, the companion window or its shortcut, or
+“AELI, look at my screen”. Each look is one screenshot. The video track stops at once. The image is read and dropped;
+only the OCR text and the description are kept, in memory, until the context expires (5 minutes by default).
+
+- **OCR:** Windows built-in OCR (`Windows.Media.Ocr`). No key and no extra install. Windows only.
+- **Vision:** an OpenAI-compatible vision model. With `AELI_LLM_PROVIDER=groq`, the default is Groq
+  `qwen/qwen3.8-27b` with the same key. Checked on this project's key: the model read a test image correctly.
+  For another provider, set:
+
+```ini
+AELI_VISION_PROVIDER=custom        # auto | groq | openai | openrouter | custom | off
+AELI_VISION_BASE_URL=https://your-provider/v1
+AELI_VISION_MODEL=your-vision-model
+AELI_VISION_API_KEY=...
+```
+
+Without a vision model, screen awareness still returns OCR text and says that no visual analysis was done. The key stays
+on the server and is never sent to the browser.
+
+The settings section also holds: pop-out, the companion floating window, always-on-top, the three shortcuts, capture
+mode, vision provider, context expiry, **Clear screen context**, voice captions and the startup consent switch.
+
+In Edge 159 the browser capture path was tested in all three modes, and the pop-out screen control worked. The
+companion capture script (`companion/ps/capture.ps1`) and the Windows OCR script (`companion/ps/ocr.ps1`) were tested
+directly; the floating window's own buttons and hotkeys were only self-tested.
 
 ## Connect a reasoning model
 

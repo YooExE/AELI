@@ -65,6 +65,18 @@ export function onlineDesktop(): string | null {
   return null;
 }
 
+/** Push companion preferences (floating window, shortcuts) to connected devices. */
+export function configureDevices(settings: unknown): void {
+  const text = JSON.stringify({ type: "configure", settings });
+  for (const [, socket] of deviceSockets) {
+    try {
+      socket.send(text);
+    } catch {
+      /* the socket is closing; nothing to do */
+    }
+  }
+}
+
 export function broadcast(payload: unknown, role?: "owner" | "device"): void {
   const text = JSON.stringify(payload);
   for (const [socketId, socket] of sockets) {

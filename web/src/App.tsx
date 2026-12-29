@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import VoiceStage from "./components/VoiceStage.tsx";
+import PiPView from "./components/PiPView.tsx";
+import RegionPicker from "./components/RegionPicker.tsx";
+import ScreenBar from "./components/ScreenBar.tsx";
 import AuthScreen from "./components/AuthScreen.tsx";
 import AccessPanel from "./panels/AccessPanel.tsx";
 import MemoryPanel from "./panels/MemoryPanel.tsx";
@@ -24,7 +28,9 @@ import { api, del, getToken, patch, post, setToken, streamChat } from "./lib/api
 import { VoiceEngine, pickVoice, speak, speechSupported, stopSpeaking } from "./lib/voice.ts";
 import { audioState, type AudioState } from "./lib/audio.ts";
 import { captionLines } from "./lib/captions.ts";
-import type { Bootstrap, OrbState, PendingAction, Settings, StoredMessage, TurnMessage } from "./types.ts";
+import { openPipWindow, pipSupported } from "./lib/pip.ts";
+import { captureDisplay, captureSupported, postScreenCapture, type CaptureMode, type CropRect, type Snapshot } from "./lib/screen.ts";
+import type { Bootstrap, OrbState, PendingAction, ScreenStatus, Settings, StoredMessage, TurnMessage } from "./types.ts";
 
 type PanelKey = "memory" | "devices" | "routines" | "modules" | "settings" | "audit" | "conversations" | "access" | null;
 
@@ -75,6 +81,13 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [toolNote, setToolNote] = useState<string | null>(null);
   const [toolNoteFading, setToolNoteFading] = useState(false);
+  /** The Document Picture-in-Picture window, when one is open. */
+  const [pipWin, setPipWin] = useState<Window | null>(null);
+  /** Screen awareness state: one capture at a time, with a visible indicator. */
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [screenNeedGesture, setScreenNeedGesture] = useState(false);
+  const [screenContext, setScreenContext] = useState<ScreenStatus | null>(null);
+  const [regionSnapshot, setRegionSnapshot] = useState<Snapshot | null>(null);
 
   const engineRef = useRef<VoiceEngine | null>(null);
   /** True while the microphone opens on its own after a reload. */
@@ -98,6 +111,12 @@ export default function App() {
   const pendingRef = useRef<PendingAction[]>([]);
   /** Local voice commands run before the request goes to the core. */
   const commandRef = useRef<(text: string) => boolean>(() => false);
+  const pipWinRef = useRef<Window | null>(null);
+  const screenBusyRef = useRef(false);
+  /** A newer capture, a stop or a clear makes older results stale. */
+  const screenGenRef = useRef(0);
+  const screenAbortRef = useRef<AbortController | null>(null);
+  const regionResolveRef = useRef<((rect: CropRect | null) => void) | null>(null);
   pendingRef.current = pending;
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "info") => {
@@ -112,6 +131,7 @@ export default function App() {
       setBoot(data);
       settingsRef.current = data.settings;
       setPending(data.pending);
+      setScreenContext(data.screen ?? null);
       if (!data.provider.configured && !sessionStorage.getItem("aeli.model-noted")) {
         sessionStorage.setItem("aeli.model-noted", "1");
         toast("No reasoning model is connected. Device and memory actions still work.", "info");
@@ -166,8 +186,38 @@ export default function App() {
       ws.onopen = () => setSocketState("online");
       ws.onmessage = (event) => {
         try {
-          const msg = JSON.parse(String(event.data)) as { type?: string };
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            status?: ScreenStatus;
+            autoAsk?: boolean;
+            error?: string;
+          };
           if (msg.type === "devices.changed") void refresh();
+          // The Windows companion's floating window or shortcut asked for something.
+          else if (msg.type === "companion.listen") {
+            const engine = engineRef.current;
+            if (engine && !engine.isListening()) {
+              setMicError(null);
+              localStorage.setItem("aeli.mic-on", "1");
+              void engine.start();
+              toast("Listening.", "ok");
+            }
+          } else if (msg.type === "companion.stop") {
+            stopAllRef.current();
+          } else if (msg.type === "screen.updated" && msg.status) {
+            setScreenBusy(false);
+            screenBusyRef.current = false;
+            setScreenNeedGesture(false);
+            setScreenContext(msg.status);
+            if (msg.autoAsk && !busyRef.current) {
+              toast("Screen captured. AELI is looking at it.", "ok");
+              sendRef.current("What is on my screen?");
+            }
+          } else if (msg.type === "screen.blocked") {
+            setScreenBusy(false);
+            screenBusyRef.current = false;
+            toast(String(msg.error ?? "Screen capture was refused."), "error");
+          }
         } catch {
           /* ignore */
         }
@@ -310,6 +360,42 @@ export default function App() {
     setActiveLine(0);
     setReplySpoken(false);
   }, [boot?.settings.voiceCaptions]);
+
+  // A screen context expires on time. A stale screenshot is never current.
+  useEffect(() => {
+    if (!screenContext?.active) return;
+    const left = screenContext.expiresAt - Date.now();
+    const expire = () => setScreenContext((c) => (c && c.id === screenContext.id ? { ...c, active: false } : c));
+    if (left <= 0) {
+      expire();
+      return;
+    }
+    const timer = window.setTimeout(expire, left + 60);
+    return () => window.clearTimeout(timer);
+  }, [screenContext?.active, screenContext?.expiresAt, screenContext?.id]);
+
+  // Turning screen awareness off stops any capture and drops the context.
+  useEffect(() => {
+    if (boot?.settings.screenAwareness) return;
+    screenGenRef.current++;
+    screenAbortRef.current?.abort();
+    screenAbortRef.current = null;
+    screenBusyRef.current = false;
+    setScreenBusy(false);
+    setScreenNeedGesture(false);
+    setScreenContext(null);
+  }, [boot?.settings.screenAwareness]);
+
+  // Close the PiP window when the main page goes away.
+  useEffect(() => {
+    return () => {
+      try {
+        pipWinRef.current?.close();
+      } catch {
+        /* already closed */
+      }
+    };
+  }, []);
 
   // Tool summaries are useful for a moment, then the screen goes clean again.
   useEffect(() => {
@@ -638,8 +724,173 @@ export default function App() {
     setMenuOpen(false);
   }, []);
 
+  // ---------- screen awareness (owner-initiated only) ----------
+  /** Capture one screenshot after the owner asks. Never runs on its own. */
+  const runScreenCapture = useCallback(async () => {
+    const settings = settingsRef.current;
+    if (!settings) return;
+    if (!settings.screenAwareness) {
+      toast("Screen awareness is off. Turn it on in Settings, section Desktop and Screen Awareness.", "info");
+      return;
+    }
+    if (screenBusyRef.current) return;
+    if (!captureSupported()) {
+      toast("This browser cannot capture the screen. Use Microsoft Edge or Chrome.", "error");
+      return;
+    }
+    const generation = ++screenGenRef.current;
+    screenBusyRef.current = true;
+    setScreenBusy(true);
+    setScreenNeedGesture(false);
+    const controller = new AbortController();
+    screenAbortRef.current = controller;
+    try {
+      const mode = (settings.screenCaptureMode ?? "full") as CaptureMode;
+      const shot = await captureDisplay(mode, (snapshot) =>
+        new Promise<CropRect | null>((resolve) => {
+          regionResolveRef.current = resolve;
+          setRegionSnapshot(snapshot);
+        }),
+      );
+      if (generation !== screenGenRef.current) return;
+      if (!shot) {
+        setRegionSnapshot(null);
+        return;
+      }
+      const outcome = await postScreenCapture(shot, mode, controller.signal);
+      if (generation !== screenGenRef.current) return;
+      setScreenContext(outcome.status);
+      if (!outcome.ok) {
+        toast(outcome.error || "I could not read the screen.", "error");
+        return;
+      }
+      // The capture is now the fresh screen context. Ask AELI about it.
+      sendRef.current("What is on my screen?");
+    } catch (err) {
+      if (generation !== screenGenRef.current) return;
+      const error = err as Error;
+      const name = error.name ?? "";
+      if (name === "NotAllowedError" || name === "SecurityError" || /gesture|permission/i.test(error.message)) {
+        // The browser needs one click before it shows the share picker.
+        setScreenNeedGesture(true);
+        toast("Tap “Share screen” so the browser can open its screen picker.", "info");
+      } else if (name !== "AbortError" && !/cancel/i.test(error.message)) {
+        toast(error.message || "The screen capture failed.", "error");
+      }
+    } finally {
+      if (generation === screenGenRef.current) {
+        screenBusyRef.current = false;
+        setScreenBusy(false);
+        screenAbortRef.current = null;
+      }
+    }
+  }, [toast]);
+
+  /** Immediate stop: cancel the capture, close any region picker, clear context. */
+  const stopScreenCapture = useCallback(() => {
+    screenGenRef.current++;
+    screenAbortRef.current?.abort();
+    screenAbortRef.current = null;
+    if (regionResolveRef.current) {
+      regionResolveRef.current(null);
+      regionResolveRef.current = null;
+    }
+    setRegionSnapshot(null);
+    screenBusyRef.current = false;
+    setScreenBusy(false);
+    setScreenNeedGesture(false);
+    setScreenContext(null);
+    void post("/api/screen/clear").catch(() => undefined);
+    toast("Screen capture stopped. Screen context cleared.", "info");
+  }, [toast]);
+
+  const clearScreenContext = useCallback(() => {
+    screenGenRef.current++;
+    screenAbortRef.current?.abort();
+    screenAbortRef.current = null;
+    if (regionResolveRef.current) {
+      regionResolveRef.current(null);
+      regionResolveRef.current = null;
+    }
+    setRegionSnapshot(null);
+    screenBusyRef.current = false;
+    setScreenBusy(false);
+    setScreenNeedGesture(false);
+    setScreenContext(null);
+    void post<{ ok: boolean; status: ScreenStatus }>("/api/screen/clear")
+      .then((res) => setScreenContext(res.status))
+      .catch(() => undefined);
+    toast("Screen context cleared.", "ok");
+  }, [toast]);
+
+  const finishRegion = useCallback((rect: CropRect | null) => {
+    setRegionSnapshot(null);
+    const resolve = regionResolveRef.current;
+    regionResolveRef.current = null;
+    resolve?.(rect);
+  }, []);
+
+  // ---------- Document Picture-in-Picture ----------
+  const popOut = useCallback(async () => {
+    if (!pipSupported()) {
+      toast("Pop out needs Microsoft Edge or Chrome. This browser cannot open a PiP window.", "info");
+      return;
+    }
+    if (pipWinRef.current && !pipWinRef.current.closed) {
+      pipWinRef.current.focus();
+      return;
+    }
+    try {
+      const win = await openPipWindow();
+      if (!win) return;
+      pipWinRef.current = win;
+      setPipWin(win);
+      win.addEventListener("pagehide", () => {
+        if (pipWinRef.current === win) pipWinRef.current = null;
+        setPipWin((cur) => (cur === win ? null : cur));
+      });
+    } catch (err) {
+      toast(`The pop-out window could not open: ${(err as Error).message}`, "error");
+    }
+  }, [toast]);
+
+  const closePip = useCallback(() => {
+    const win = pipWinRef.current;
+    pipWinRef.current = null;
+    setPipWin(null);
+    try {
+      win?.close();
+    } catch {
+      /* already closed */
+    }
+  }, []);
+
+  /** Some browsers open the PiP window large. This button sets the small size. */
+  const compactPip = useCallback(() => {
+    try {
+      pipWinRef.current?.resizeTo(380, 600);
+    } catch {
+      /* the browser refused the resize; the window can still be resized by hand */
+    }
+  }, []);
+
   commandRef.current = (text: string): boolean => {
     const lower = text.toLowerCase().replace(/[.!?,;:]+$/g, "").replace(/\s+/g, " ").trim();
+    // Screen commands. AELI looks only when the owner asks.
+    if (
+      /^(?:look at|check|read|see|what'?s on|what is on|whats on|scan|analyse|analyze|describe) (?:my |the )?screen(?: for me| now| please)?$/.test(lower)
+    ) {
+      void runScreenCapture();
+      return true;
+    }
+    if (/^(?:refresh|update) (?:the |my )?screen(?: context)?$/.test(lower)) {
+      void runScreenCapture();
+      return true;
+    }
+    if (/^(?:clear|forget|close|stop looking at) (?:the |my )?screen(?: context)?$/.test(lower)) {
+      clearScreenContext();
+      return true;
+    }
     const panels: Record<string, PanelKey> = {
       "open settings": "settings",
       "open memory": "memory",
@@ -777,6 +1028,22 @@ export default function App() {
           <header className="topbar">
             <span className="wordmark">AELI</span>
             <div className="topbar-right">
+              <button
+                className="top-action"
+                onClick={() => void popOut()}
+                aria-label="Pop Out AELI"
+                title={pipSupported() ? "Pop out AELI into a small floating window" : "Pop out needs Microsoft Edge or Chrome"}
+              >
+                Pop Out AELI
+              </button>
+              <button
+                className="top-action"
+                onClick={() => void runScreenCapture()}
+                aria-label="Look at my screen"
+                title={boot.settings.screenAwareness ? "Let AELI look at your screen once" : "Screen awareness is off. Turn it on in Settings."}
+              >
+                Screen
+              </button>
               <span className={`top-status presence ${micMode}`} title="Microphone and wake state">
                 <i />
                 {micLabel}
@@ -835,7 +1102,19 @@ export default function App() {
             <ModulesPanel items={boot.moduleItems} reminders={boot.reminders} routines={boot.routines} onClose={() => setPanel(null)} onChanged={() => void refresh()} toast={toast} />
           )}
           {panel === "settings" && (
-            <SettingsPanel settings={boot.settings} provider={boot.provider} onClose={() => setPanel(null)} onChanged={() => void refresh()} onSignOut={signOut} toast={toast} />
+            <SettingsPanel
+              settings={boot.settings}
+              provider={boot.provider}
+              desktopOnline={desktopOnline}
+              pipSupported={pipSupported()}
+              poppedOut={Boolean(pipWin)}
+              onPopOut={() => void popOut()}
+              onClearScreen={clearScreenContext}
+              onClose={() => setPanel(null)}
+              onChanged={() => void refresh()}
+              onSignOut={signOut}
+              toast={toast}
+            />
           )}
           {panel === "audit" && <AuditPanel entries={boot.audit} onClose={() => setPanel(null)} />}
           {panel === "conversations" && (
@@ -909,6 +1188,53 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Hidden behind open panels and the menu so it cannot cover their headings. */}
+      {!panel && !menuOpen && (
+        <ScreenBar
+          busy={screenBusy}
+          needGesture={screenNeedGesture}
+          context={screenContext}
+          awarenessOn={boot.settings.screenAwareness}
+          onLook={() => void runScreenCapture()}
+          onRefresh={() => void runScreenCapture()}
+          onClear={clearScreenContext}
+          onStop={stopScreenCapture}
+        />
+      )}
+
+      {regionSnapshot && <RegionPicker snapshot={regionSnapshot} onSelect={finishRegion} />}
+
+      {pipWin &&
+        createPortal(
+          <PiPView
+            state={orbState}
+            level={micLevel}
+            listening={listening}
+            awake={awake}
+            micSupported={speechSupported()}
+            micError={micError}
+            busy={busy}
+            speaking={speaking}
+            replyLines={replyLines}
+            activeLine={activeLine}
+            fadeReply={replySpoken && !speaking}
+            screenBusy={screenBusy}
+            screenNeedGesture={screenNeedGesture}
+            screenContext={screenContext}
+            screenAwareness={boot.settings.screenAwareness}
+            onMic={() => void toggleMic()}
+            onStop={stopEverything}
+            onLook={() => void runScreenCapture()}
+            onRefreshScreen={() => void runScreenCapture()}
+            onClearScreen={clearScreenContext}
+            onStopCapture={stopScreenCapture}
+            onCompact={compactPip}
+            onBack={() => window.focus()}
+            onClose={closePip}
+          />,
+          pipWin.document.body,
+        )}
 
       <div className="toast-stack">
         {toasts.map((t) => (
