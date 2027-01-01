@@ -7,10 +7,9 @@ This build is **Phase 1 and Phase 2**: a working core with voice, memory and rea
 Windows companion that really controls the laptop. The Android companion is not built yet — see
 [`docs/android.md`](docs/android.md) for the honest status and the plan.
 
-The source is at **version 1.2.0**. This version adds four language modes (English, Hindi,
+This release is **version 1.2.0**. This version adds four language modes (English, Hindi,
 Hinglish and Automatic), the **Language & Voice** settings panel, voice-controlled settings and
-the ElevenLabs voice layer. The zip files on the release page are still version 1.1.0 and do not
-include these changes yet.
+the ElevenLabs voice layer. The zip files below are version 1.2.0.
 
 ---
 
@@ -20,8 +19,8 @@ The ready build is a zip file. There is no installer, no Bun, and no administrat
 
 | Your computer | Direct download |
 | --- | --- |
-| Windows on ARM (Snapdragon, Surface, Copilot+ PC) | [AELI-Windows-ARM64.zip](https://github.com/YooExE/AELI/releases/latest/download/AELI-Windows-ARM64.zip) |
-| Windows 64-bit (Intel or AMD) | [AELI-Windows-x64.zip](https://github.com/YooExE/AELI/releases/latest/download/AELI-Windows-x64.zip) |
+| Windows on ARM (Snapdragon, Surface, Copilot+ PC) | [AELI-Windows-ARM64.zip](https://github.com/YooExE/AELI/releases/download/v1.2.0/AELI-Windows-ARM64.zip) |
+| Windows 64-bit (Intel or AMD) | [AELI-Windows-x64.zip](https://github.com/YooExE/AELI/releases/download/v1.2.0/AELI-Windows-x64.zip) |
 
 1. Unzip the folder. Keep all the files together.
 2. Open `Start AELI.cmd`. Windows may show a SmartScreen warning: choose **More info → Run anyway**.
