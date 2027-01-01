@@ -25,12 +25,13 @@ import {
   IconClose,
 } from "./components/Icons.tsx";
 import { api, del, getToken, patch, post, setToken, streamChat } from "./lib/api.ts";
-import { VoiceEngine, pickVoice, speak, speechSupported, stopSpeaking } from "./lib/voice.ts";
+import { VoiceEngine, speechSupported } from "./lib/voice.ts";
+import { speakAnswer, speechIsPlaying, stopAllSpeech, useCloudVoice, type ReplyLang } from "./lib/tts.ts";
 import { audioState, type AudioState } from "./lib/audio.ts";
 import { captionLines } from "./lib/captions.ts";
 import { openPipWindow, pipSupported } from "./lib/pip.ts";
 import { captureDisplay, captureSupported, postScreenCapture, type CaptureMode, type CropRect, type Snapshot } from "./lib/screen.ts";
-import type { Bootstrap, OrbState, PendingAction, ScreenStatus, Settings, StoredMessage, TurnMessage } from "./types.ts";
+import type { Bootstrap, OrbState, PendingAction, ScreenStatus, Settings, StoredMessage, TtsInfo, TurnMessage } from "./types.ts";
 
 type PanelKey = "memory" | "devices" | "routines" | "modules" | "settings" | "audit" | "conversations" | "access" | null;
 
@@ -64,6 +65,8 @@ export default function App() {
   const [turnState, setTurnState] = useState<"thinking" | "analysing" | "executing">("thinking");
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<PanelKey>(null);
+  /** Section to scroll to when the Settings panel opens from a voice command. */
+  const [settingsFocus, setSettingsFocus] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [listening, setListening] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
@@ -74,6 +77,8 @@ export default function App() {
   const [replyLines, setReplyLines] = useState<string[]>([]);
   const [activeLine, setActiveLine] = useState(0);
   const [awake, setAwake] = useState(false);
+  /** The language of the current answer: picks the voice and the recogniser language. */
+  const [replyLanguage, setReplyLanguage] = useState<ReplyLang>("en");
   const [speaking, setSpeaking] = useState(false);
   /** The shown reply was read aloud, so it may fade when the voice stops. */
   const [replySpoken, setReplySpoken] = useState(false);
@@ -93,6 +98,9 @@ export default function App() {
   /** True while the microphone opens on its own after a reload. */
   const autoMic = useRef(false);
   const settingsRef = useRef<Settings | null>(null);
+  /** Speech provider info from the server (ElevenLabs ready or not). */
+  const ttsRef = useRef<TtsInfo | null>(null);
+  const replyLangRef = useRef<ReplyLang>("en");
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   /** Known before the stream ends, so Stop can reach the server turn. */
@@ -118,6 +126,7 @@ export default function App() {
   const screenAbortRef = useRef<AbortController | null>(null);
   const regionResolveRef = useRef<((rect: CropRect | null) => void) | null>(null);
   pendingRef.current = pending;
+  replyLangRef.current = replyLanguage;
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "info") => {
     const id = Date.now() + Math.random();
@@ -130,6 +139,7 @@ export default function App() {
       const data = await api<Bootstrap>("/api/bootstrap");
       setBoot(data);
       settingsRef.current = data.settings;
+      ttsRef.current = data.tts ?? null;
       setPending(data.pending);
       setScreenContext(data.screen ?? null);
       if (!data.provider.configured && !sessionStorage.getItem("aeli.model-noted")) {
@@ -249,8 +259,8 @@ export default function App() {
         setInterim("");
         setHeard("");
         const lower = text.toLowerCase().trim();
-        if (/^(stop speaking|be quiet|silence|stop)$/.test(lower)) {
-          stopSpeaking();
+        if (/^(stop speaking|be quiet|silence|stop|ruko|chup|रुको|चुप)$/.test(lower)) {
+          stopAllSpeech();
           setSpeaking(false);
           clearCaptionsRef.current();
           return;
@@ -288,7 +298,7 @@ export default function App() {
       },
       onSleep: () => {
         setAwake(false);
-        stopSpeaking();
+        stopAllSpeech();
         setSpeaking(false);
         setInterim("");
         toast("Going to sleep. Say the wake word when you need me.", "ok");
@@ -325,6 +335,25 @@ export default function App() {
     engine.setRequireWake(settings.voiceActivation);
     setAwake(engine.isAwake());
   }, [boot?.settings]);
+
+  // A fixed language mode sets the reply language at once. Automatic mode
+  // keeps the language detected from the last turn.
+  useEffect(() => {
+    const mode = boot?.settings.languageMode;
+    if (mode === "english") setReplyLanguage("en");
+    else if (mode === "hindi") setReplyLanguage("hi");
+    else if (mode === "hinglish") setReplyLanguage("hi-en");
+  }, [boot?.settings.languageMode]);
+
+  // The speech recogniser follows the active language: Hindi for Hindi mode,
+  // Indian English otherwise (Hinglish and English speech).
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const mode = boot?.settings.languageMode ?? "english";
+    const lang = mode === "hindi" ? "hi" : mode === "english" ? "en" : replyLanguage === "hi" ? "hi" : "en";
+    engine.setLocale(lang === "hi" ? "hi-IN" : "en-IN");
+  }, [boot?.settings.languageMode, replyLanguage]);
 
   // One place decides the audio state that the whole interface shows.
   useEffect(() => {
@@ -433,6 +462,8 @@ export default function App() {
     audioState.set("speaking");
     const rate = Math.max(0.5, settings.voiceRate || 1);
     const last = Math.max(0, lines.length - 1);
+    const lang = replyLangRef.current;
+    const cloud = useCloudVoice(ttsRef.current, settings);
     let done = false;
     let tick = 0;
     let hard = 0;
@@ -453,6 +484,7 @@ export default function App() {
       for (const id of lineTimers) window.clearTimeout(id);
       // Keep the line that is on screen. It fades from there, so the last
       // moment of the answer does not jump to another line.
+      stopAllSpeech();
       setSpeaking(false);
       engineRef.current?.setSpeaking(false);
       engineRef.current?.resumeAfterSpeech();
@@ -476,29 +508,33 @@ export default function App() {
       at += Math.max(550, (words / (2.6 * rate)) * 1000);
       lineTimers.push(window.setTimeout(() => advance(i), at));
     }
-    // Safety net: if the browser never reports the end of speech, the
-    // microphone must still start again after the answer is long over.
+    // Safety net: if the voice never reports its end, the microphone must
+    // still start again after the answer is long over.
     const estimate = Math.max(8000, (text.length / 9) * 1000);
-    tick = window.setInterval(() => {
-      const synth = window.speechSynthesis;
-      if (!startedAt && synth?.speaking) startedAt = Date.now();
-      // Before the voice starts, "not speaking" is normal, not the end.
-      if (startedAt && !synth?.speaking) finish();
-    }, 500);
-    hard = window.setTimeout(finish, estimate + 5000);
-    // If the browser never starts the voice, the microphone must not stay
-    // deaf while she is silent. This was one cause of long silent waits.
+    if (!cloud) {
+      // Only the computer voice reports its state through speechSynthesis.
+      // ElevenLabs audio reports its own start and end through callbacks.
+      tick = window.setInterval(() => {
+        const synth = window.speechSynthesis;
+        if (!startedAt && synth?.speaking) startedAt = Date.now();
+        // Before the voice starts, "not speaking" is normal, not the end.
+        if (startedAt && !synth?.speaking) finish();
+      }, 500);
+    }
+    hard = window.setTimeout(finish, estimate + (cloud ? 20000 : 5000));
+    // If the voice never starts (no audio returned, blocked playback), the
+    // microphone must not stay deaf while she is silent.
     startGuard = window.setTimeout(() => {
       if (startedAt) return;
-      stopSpeaking();
+      stopAllSpeech();
       finish();
-    }, 3000);
+    }, cloud ? 15000 : 3000);
     const clean = text.replace(/\s+/g, " ").trim();
-    speak({
+    void speakAnswer({
       text,
-      voiceName: settings.voiceName || pickVoice("")?.name || "",
-      rate: settings.voiceRate,
-      pitch: settings.voicePitch,
+      lang,
+      settings,
+      tts: ttsRef.current,
       onStart: () => {
         startedAt = Date.now();
         setSpeaking(true);
@@ -536,7 +572,7 @@ export default function App() {
       const turn = ++turnRef.current;
       busyRef.current = true;
       setBusy(true);
-      stopSpeaking();
+      stopAllSpeech();
       setSpeaking(false);
       engineRef.current?.setSpeaking(false);
       setMicError(null);
@@ -575,6 +611,15 @@ export default function App() {
               if (typeof event.conversationId === "string") {
                 conversationIdRef.current = event.conversationId;
                 setConversationId(event.conversationId);
+              }
+              if (event.lang === "en" || event.lang === "hi" || event.lang === "hi-en") {
+                replyLangRef.current = event.lang;
+                setReplyLanguage(event.lang);
+              }
+            } else if (type === "lang") {
+              if (event.lang === "en" || event.lang === "hi" || event.lang === "hi-en") {
+                replyLangRef.current = event.lang;
+                setReplyLanguage(event.lang);
               }
             } else if (type === "state") {
               setTurnState(event.state as "thinking" | "analysing" | "executing");
@@ -639,8 +684,8 @@ export default function App() {
 
   /** Manual stop: stop the voice, stop the turn, and show that it stopped. */
   const stopEverything = useCallback(() => {
-    const wasActive = busyRef.current || Boolean(window.speechSynthesis?.speaking);
-    stopSpeaking();
+    const wasActive = busyRef.current || speechIsPlaying();
+    stopAllSpeech();
     setSpeaking(false);
     clearCaptions();
     engineRef.current?.setSpeaking(false);
@@ -707,6 +752,7 @@ export default function App() {
 
   const startNewConversation = useCallback(() => {
     setMessages([]);
+    setSettingsFocus(null);
     conversationIdRef.current = null;
     setConversationId(null);
     setReplyLines([]);
@@ -721,6 +767,7 @@ export default function App() {
 
   const openPanel = useCallback((key: PanelKey) => {
     setPanel(key);
+    setSettingsFocus(null);
     setMenuOpen(false);
   }, []);
 
@@ -889,6 +936,17 @@ export default function App() {
     }
     if (/^(?:clear|forget|close|stop looking at) (?:the |my )?screen(?: context)?$/.test(lower)) {
       clearScreenContext();
+      return true;
+    }
+    // "show my voice settings" opens Settings at the Language & Voice section.
+    if (
+      /^(?:show|open|view|display|see)(?: me)?(?: all)?(?: my| the)?(?: voice| language| voice and language| language and voice)(?: settings| options)?$/.test(lower) ||
+      /^(?:my |the )?(?:voice|language)(?: and voice| and language)? settings$/.test(lower) ||
+      /^(?:meri |mere |my )?(?:voice|language)(?: and voice| and language)? settings (?:dikhao|dikha do|kholo|khol do|show karo)$/.test(lower)
+    ) {
+      setSettingsFocus("language-voice");
+      setPanel("settings");
+      setMenuOpen(false);
       return true;
     }
     const panels: Record<string, PanelKey> = {
@@ -1105,8 +1163,10 @@ export default function App() {
             <SettingsPanel
               settings={boot.settings}
               provider={boot.provider}
+              tts={boot.tts}
               desktopOnline={desktopOnline}
               pipSupported={pipSupported()}
+              focusSection={settingsFocus}
               poppedOut={Boolean(pipWin)}
               onPopOut={() => void popOut()}
               onClearScreen={clearScreenContext}

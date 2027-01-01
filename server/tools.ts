@@ -8,6 +8,7 @@ import { addModuleItem, listModuleItems } from "./modules.ts";
 import { weatherReport } from "./weather.ts";
 import { readPage, webSearch } from "./web.ts";
 import { screenAllowed } from "./screen.ts";
+import { changeSetting, settingsSnapshot, toolCatalog } from "./settings-registry.ts";
 
 export type Risk = "safe" | "sensitive" | "destructive";
 
@@ -164,6 +165,24 @@ export const TOOLS: ToolDef[] = [
   {
     name: "list_devices",
     description: "List connected devices and their real online status.",
+    risk: "safe",
+    params: {},
+  },
+  {
+    name: "change_setting",
+    description:
+      "Change one AELI setting when the owner asks to change how AELI behaves, for example the language, speaking speed, voice volume, captions, wake word, response style, memory, screen awareness or voice provider. Valid setting ids and values: " +
+      toolCatalog() +
+      ". Access switches use access.weather, access.web, access.apps, access.media, access.volume, access.files, access.screen, access.keyboard and access.messages with true or false. Never invent a setting id. If a request is ambiguous, ask one short question before changing anything.",
+    risk: "safe",
+    params: {
+      setting: { type: "string", description: "Setting id from the list, for example languageMode or voiceRate.", required: true },
+      value: { type: "string", description: "New value: true or false, a number, or one of the allowed words.", required: true },
+    },
+  },
+  {
+    name: "list_settings",
+    description: "Read the current value of AELI settings and the list of valid setting ids. Use it before answering a question about settings.",
     risk: "safe",
     params: {},
   },
@@ -498,6 +517,32 @@ export async function executeTool(
 
     case "list_devices":
       return { ok: true, summary: "Device list read.", data: deviceSummary() };
+
+    case "list_settings": {
+      const rows = settingsSnapshot().map((s) => ({
+        id: s.id,
+        label: s.label,
+        value: s.value,
+        display: s.display,
+        type: s.type,
+        values: s.values,
+        scope: s.scope,
+      }));
+      return { ok: true, summary: `${rows.length} settings read.`, data: rows };
+    }
+
+    case "change_setting": {
+      const outcome = await changeSetting(
+        { setting: asString(args.setting), value: args.value },
+        { confirmed: opts.confirmed === true, actor: "aeli" },
+      );
+      return {
+        ok: outcome.ok,
+        summary: outcome.summary,
+        data: outcome.setting ? { setting: outcome.setting } : undefined,
+        needsConfirmation: outcome.needsConfirmation,
+      };
+    }
 
     case "add_module_item": {
       try {

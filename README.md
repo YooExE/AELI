@@ -7,6 +7,11 @@ This build is **Phase 1 and Phase 2**: a working core with voice, memory and rea
 Windows companion that really controls the laptop. The Android companion is not built yet — see
 [`docs/android.md`](docs/android.md) for the honest status and the plan.
 
+The source is at **version 1.2.0**. This version adds four language modes (English, Hindi,
+Hinglish and Automatic), the **Language & Voice** settings panel, voice-controlled settings and
+the ElevenLabs voice layer. The zip files on the release page are still version 1.1.0 and do not
+include these changes yet.
+
 ---
 
 ## Download and run AELI
@@ -66,10 +71,13 @@ To uninstall, close AELI and delete the folder.
 | --- | --- | --- |
 | Voice-first interface | Works | One halo, five activity dots and one caption at the bottom. A two-line menu opens the panels; there is no sidebar |
 | Animated AELI halo | Works | Ice-white fluid rings and three rings of micro-dots; states: idle, listening, thinking, analysing, speaking, executing. Click the halo to start or stop the microphone |
-| Speech to text | Works in Edge and Chrome | Browser Web Speech API. Wake word is matched on this device. The recogniser uses English even when the browser is set to another language |
+| Speech to text | Works in Edge and Chrome | Browser Web Speech API. Wake word is matched on this device. The recogniser follows the conversation language: `hi-IN` in Hindi mode, `en-IN` otherwise (also accepts the name in Devanagari) |
 | Wake and sleep | Works | Turn the mic on once. While asleep only the wake word acts, and other speech is ignored. After waking, every sentence is a request until you say "go to sleep", "stop listening" or "goodbye" |
 | Voice activation | On by default | Can be turned off in Settings for an always-listening conversation mode |
-| Voice output | Works | Local system voices, soft feminine voice chosen automatically, speed and pitch control. The name is spoken "Ay-lee" |
+| Voice output | Works | Local system voices, soft feminine voice chosen automatically, speed and pitch control, volume control. The name is spoken "Ay-lee". ElevenLabs is the preferred provider when a key is set (see below) |
+| Language modes | Core works; tested by API only | Settings → Language &amp; Voice: English, Hindi, Hinglish or Automatic (match the speaker). Hindi replies use Devanagari, Hinglish uses Latin script. The recogniser switches to Hindi (`hi-IN`) in Hindi mode. Voice commands: “switch to Hindi”, “English mein baat karo”, “reply in Hinglish”, “use English by default”. The browser microphone and Hindi speech recognition were not tested after this change |
+| Voice-controlled settings | Works | A structured registry of every setting (id, label, type, allowed values, scope, validation). Spoken commands such as “speak slower”, “turn captions off”, “make your voice quieter”, “turn off the wake word” and “screen awareness off” change the same settings store as the Settings panel, even with no model connected. With a model, the `change_setting` tool handles other requests and refuses unknown settings. Turning on screen awareness, startup with Windows or an access switch needs your confirmation; turning them off does not |
+| ElevenLabs voice | Built; not tested with a real key | The server holds `ELEVENLABS_API_KEY` and serves audio at `POST /api/tts`; voices come from the owner's real ElevenLabs account (`GET /api/tts/voices`), never hardcoded. No key set today, so AELI uses the computer voices. Audio is not streamed yet. If ElevenLabs fails, AELI falls back to the computer voices |
 | Voice captions | Works in Edge; off by default | Settings → Listening → Voice captions. Shows the spoken answer as small lines at the bottom, one line at a time, and fades them after she stops. The full text always stays in the conversation history. The same switch also shows captions in the pop-out window. Tested in Edge 159: the pop-out showed the same caption line as the main window at the same time. Audible speech was not tested |
 | Pop Out AELI | Works in Edge; Chrome not tested | **Pop Out AELI** button (top bar or Settings) uses the Document Picture-in-Picture API. The small floating window shows the same orb, microphone, Stop, screen control and optional captions. It renders the same React state through a portal, so it shares the conversation, voice engine and microphone. Tested in Edge 159: open, Back to AELI, Close pop-out, shared captions, shared screen bar and capture from the pop-out. Edge ignores the requested size and opens the window large; use **Compact size** in the pop-out footer to resize it to 380×600. Other browsers get a clear message |
 | Screen awareness | Works in Edge; off by default | Settings → **Desktop & Screen Awareness**. AELI takes one screenshot only when you press **Screen**, use the companion, or say “AELI, look at my screen”. Modes: full screen, application window, selected region. A visible bar shows the capture with Stop, Refresh and Clear. No continuous recording. Tested in Edge 159: all three modes, region drag, Cancel, Use this region, Refresh and Clear. The normal browser share picker was not clicked through in the test: Edge was set to auto-select the AELI window. The Windows shortcut captures the whole screen |
@@ -100,6 +108,25 @@ AELI never prints "done" for an action it did not complete. Every result you see
 device that ran the action.
 
 ---
+
+## Phase 1 checks (1 January 2027)
+
+Tested in Microsoft Edge 159 on Windows 11 ARM64 with a temporary data folder and no model connected:
+
+- **Settings → Language & Voice**: the section is shown with the conversation language menu (four choices), the ElevenLabs banner (not set up without a key), the local English and Hindi voice menus (this laptop reports 50 English and 3 Hindi system voices), the voice volume slider and the reset button.
+- **Language modes in the panel**: Hindi, Hinglish, Automatic and English each save at once and show the saved value after a page reload.
+- **Recogniser language**: with the microphone on, the active recognition session uses `hi-IN` in Hindi mode and `en-IN` in Hinglish, Automatic and English mode.
+- **“Show my voice settings”**: “show my voice settings”, “show me all my voice settings”, “meri voice settings dikhao” and “voice settings” open the Settings panel and scroll the Language & Voice section into view. “Open settings” still opens Settings at the top.
+- **Spoken settings commands**: “switch to Hindi”, “English mein baat karo”, “hindi mein baat karo”, “switch to English”, “use Hinglish”, “reply in hinglish”, “switch to auto”, “speak slower”, “turn captions on/off”, “make your voice quieter”, “screen awareness off”, and “turn off/on the wake word” change the server settings and the recogniser language.
+- **Reset**: the reset button returns language, speed, captions, volume, provider and voices to their defaults. **Test voice** and **Stop speaking** were clicked with no error, but the test window was muted, so the sound was not heard.
+- With no model connected: settings registry refusals, reset to defaults, `GET /api/tts`, `POST /api/tts` and `GET /api/tts/voices` (the two TTS calls return HTTP 503 with a clear message), and with a local mock model the confirmation for turning on screen awareness.
+
+The browser pass used a stand-in speech recogniser that fed written phrases into the real voice-command path. It did not use a microphone.
+
+Not tested:
+
+- A real microphone, Hindi speech recognition accuracy, interruption and audible speech.
+- Real ElevenLabs audio and voice selection, because there is no key.
 
 ## Real browser test
 
@@ -177,6 +204,19 @@ mode, vision provider, context expiry, **Clear screen context**, voice captions 
 In Edge 159 the browser capture path was tested in all three modes, and the pop-out screen control worked. The
 companion capture script (`companion/ps/capture.ps1`) and the Windows OCR script (`companion/ps/ocr.ps1`) were tested
 directly; the floating window's own buttons and hotkeys were only self-tested.
+
+## Language and voice
+
+Settings → **Language &amp; Voice** holds the conversation language, the voice choices, volume and the provider status. For ElevenLabs, add your key to `.env` and restart:
+
+```ini
+ELEVENLABS_API_KEY=...
+ELEVENLABS_MODEL=eleven_multilingual_v2   # optional, this is the default
+```
+
+The key stays on the server. The browser asks `POST /api/tts` for each answer and plays the returned MP3. Voice IDs are read from your own ElevenLabs account; the English and Hindi voice menus list those real voices, and an empty choice makes AELI pick a voice that fits the language. Without a key, AELI uses the computer voices, including a Hindi system voice when Windows has one.
+
+You can change language and voice settings by voice: “switch to Hindi”, “English mein baat karo”, “speak slower”, “make your voice quieter”, “turn captions off”, “show my voice settings”. The settings a person changes by hand and the settings changed by voice are the same store.
 
 ## Connect a reasoning model
 
@@ -405,7 +445,10 @@ AELI and delete the `data` folder.
   address, and look at **Devices** for online status.
 - **Microphone blocked** — allow the microphone for the site in the browser settings. The status
   at the top turns red when access is blocked.
-- **No voice in the list** — the operating system has no English speech voice installed.
+- **No voice in the list** — the operating system has no English speech voice installed. Hindi
+  computer voices need a Hindi speech package in Windows.
+- **No ElevenLabs voice** — check that `ELEVENLABS_API_KEY` is in `.env` and restart AELI. Without
+  the key, AELI uses the computer voices and **Settings → Language & Voice** shows why.
 - **Port 8787 busy** — change `AELI_PORT` in `.env`.
 - **AELI.exe closes at once** — open `Start AELI.cmd` to see the message in the window. Keep the
   `web` folder next to `AELI.exe`.

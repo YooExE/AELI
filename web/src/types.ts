@@ -14,9 +14,23 @@ export interface Access {
 
 export interface Settings {
   responseStyle: "brief" | "conversational" | "detailed";
+  /** Conversation language: one language, automatic, or Hinglish-friendly. */
+  languageMode: "english" | "hindi" | "auto" | "hinglish";
+  /** ElevenLabs voice IDs. Empty means AELI picks one from the account. */
+  englishVoice: string;
+  hindiVoice: string;
+  /** auto = ElevenLabs when a key is set, otherwise local system voices. */
+  ttsProvider: "auto" | "elevenlabs" | "local";
+  /** ElevenLabs voice tuning, 0 to 1. */
+  voiceStability: number;
+  voiceSimilarity: number;
   voiceName: string;
+  /** Local system voice for Hindi when ElevenLabs is off. */
+  hindiVoiceName: string;
   voiceRate: number;
   voicePitch: number;
+  /** Output loudness, 0 to 1. */
+  voiceVolume: number;
   wakeWord: string;
   continuousMode: boolean;
   voiceActivation: boolean;
@@ -174,6 +188,21 @@ export interface VisionInfo {
   baseUrl: string;
 }
 
+export interface TtsInfo {
+  configured: boolean;
+  provider: "elevenlabs" | "local";
+  model: string;
+  reason: string;
+}
+
+export interface ElevenVoice {
+  id: string;
+  name: string;
+  category: string;
+  labels: Record<string, string>;
+  languages: string[];
+}
+
 export interface Bootstrap {
   owner: string;
   settings: Settings;
@@ -189,4 +218,5 @@ export interface Bootstrap {
   capabilities: { desktopTools: string[] };
   screen: ScreenStatus;
   vision: VisionInfo;
+  tts: TtsInfo;
 }

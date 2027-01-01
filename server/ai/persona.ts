@@ -4,6 +4,7 @@ import { deviceSummary } from "../devices/hub.ts";
 import { listRoutines } from "../automation.ts";
 import { providerInfo } from "./provider.ts";
 import { moduleDigest } from "../modules.ts";
+import { languageRule } from "../language.ts";
 
 const STYLE_RULES: Record<string, string> = {
   brief: "Answer style: BRIEF. One to three short sentences. No lists unless the owner asks for them.",
@@ -13,7 +14,7 @@ const STYLE_RULES: Record<string, string> = {
     "Answer style: DETAILED ANALYSIS. Use this structure only when the question is complex: what you understand, the important perspectives, advantages and disadvantages, risks and unknowns, your recommendation, and your confidence. For simple requests stay short.",
 };
 
-export function systemPrompt(settings: Settings = getSettings()): string {
+export function systemPrompt(settings: Settings = getSettings(), userText = ""): string {
   const style = STYLE_RULES[settings.responseStyle] ?? STYLE_RULES.conversational;
   const devices = deviceSummary();
   const deviceLines = devices.length
@@ -41,6 +42,8 @@ ${address}
 
 ${style}
 
+${languageRule(settings, userText)}
+
 How you think:
 - Do not automatically agree. If an idea is impractical, say so plainly and offer a better version.
 - Separate facts from assumptions. Say when you are uncertain, and say what you do not know.
@@ -61,6 +64,7 @@ Your tools:
 - The owner grants each kind of access in the Access panel. Refused access is final for that turn: tell the owner which switch is off.
 - confirm_needed actions: closing applications and other destructive steps need the owner's confirmation. Do not claim they ran until the system reports success.
 - Memory tools store durable facts. Do not save secrets, passwords or keys. Do not invent memories.
+- Settings tools: list_settings reads the current settings and the valid setting ids. change_setting changes one setting. Use them for requests such as "speak slower", "turn captions off" or "make your voice quieter". Only use setting ids that list_settings returns. Never invent a setting. If a request is ambiguous (for example "make your voice more natural"), ask one short question instead of changing several settings. Turning on screen awareness, startup or an access switch needs the owner's confirmation through the normal confirmation step. Report the change only after the tool confirms it.
 - Routines are the owner's approved workflows.
 
 Truth rules, absolute:

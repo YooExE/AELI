@@ -26,7 +26,10 @@ import {
   listConversations,
 } from "./conversations.ts";
 import { addMemory, deleteMemory, ensureIdentity, listMemories, updateMemory } from "./memory.ts";
-import { DESKTOP_KEYS, desktopSettings, getSettings, saveSettings } from "./settings.ts";
+import { desktopSettings, getSettings } from "./settings.ts";
+import { applySettingsPatch } from "./settings-registry.ts";
+import { replyLanguage, type ReplyLang } from "./language.ts";
+import { TtsError, listElevenVoices, synthesize, ttsInfo } from "./tts.ts";
 import { captureAndAnalyze, clearScreenContext, currentScreenStatus, screenAllowed } from "./screen.ts";
 import { visionInfo } from "./ai/vision.ts";
 import { runTurn, stopTurn } from "./ai/chat.ts";
@@ -35,7 +38,7 @@ import { providerInfo } from "./ai/provider.ts";
 import { ensureLocalEngine } from "./ai/local-engine.ts";
 import { TOOLS, executeTool } from "./tools.ts";
 import { addPending, listPending, peekPending, takePending } from "./actions.ts";
-import { broadcast, callDevice, configureDevices, deviceSummary, logDeviceAction, registerSocket, resolveDeviceResult, unregisterSocket, type WsData } from "./devices/hub.ts";
+import { broadcast, callDevice, deviceSummary, logDeviceAction, registerSocket, resolveDeviceResult, unregisterSocket, type WsData } from "./devices/hub.ts";
 import { deleteRoutine, listRoutines, runRoutine, saveRoutine } from "./automation.ts";
 import { addModuleItem, deleteModuleItem, listModuleItems, updateModuleItem } from "./modules.ts";
 import { db } from "./db.ts";
@@ -166,7 +169,7 @@ const server = Bun.serve<WsData>({
         aeli: "ready",
         ownerExists: ownerExists(),
         provider: providerInfo(),
-        version: "1.0.0",
+        version: "1.2.0",
       }, 200, { "Access-Control-Allow-Origin": origin });
     }
 
@@ -235,6 +238,7 @@ const server = Bun.serve<WsData>({
         capabilities: { desktopTools: TOOLS.filter((t) => t.device).map((t) => t.name) },
         screen: currentScreenStatus(),
         vision: visionInfo(),
+        tts: ttsInfo(),
       });
     }
 
@@ -258,13 +262,42 @@ const server = Bun.serve<WsData>({
     if (path === "/api/settings" && req.method === "GET") return json(getSettings());
     if (path === "/api/settings" && req.method === "PATCH") {
       const patch = await body<Record<string, unknown>>(req);
-      const settings = saveSettings(patch);
-      audit(owner.username, "settings.update", Object.keys(patch));
-      // Desktop and shortcut preferences go to the companion at once.
-      if (Object.keys(patch).some((key) => (DESKTOP_KEYS as readonly string[]).includes(key))) {
-        configureDevices(desktopSettings(settings));
-      }
+      // Same store as the voice settings tool. Audit and companion updates
+      // happen in one place.
+      const settings = applySettingsPatch(patch, owner.username);
       return json(settings);
+    }
+
+    // ---------- Speech output (ElevenLabs when a key is set) ----------
+    if (path === "/api/tts" && req.method === "GET") return json(ttsInfo());
+    if (path === "/api/tts/voices" && req.method === "GET") {
+      if (!ttsInfo().configured) return fail("ElevenLabs is not set up. Add ELEVENLABS_API_KEY to .env and restart AELI.", 503);
+      try {
+        return json({ voices: await listElevenVoices() });
+      } catch (err) {
+        return fail((err as Error).message, err instanceof TtsError ? err.status : 502);
+      }
+    }
+    if (path === "/api/tts" && req.method === "POST") {
+      if (!ttsInfo().configured) {
+        return fail("ElevenLabs is not set up. Add ELEVENLABS_API_KEY to .env and restart AELI. The browser uses local voices meanwhile.", 503);
+      }
+      const input = await body<{ text?: string; lang?: string }>(req);
+      const text = String(input.text ?? "").trim();
+      if (!text) return fail("There is no text to speak.");
+      if (text.length > 6000) return fail("The text is too long to speak.");
+      const requested = String(input.lang ?? "");
+      const lang: ReplyLang = requested === "en" || requested === "hi" || requested === "hi-en" ? requested : replyLanguage(getSettings(), "");
+      try {
+        const speech = await synthesize(text, lang);
+        return new Response(speech.audio, {
+          headers: { "Content-Type": speech.contentType, "Cache-Control": "no-store" },
+        });
+      } catch (err) {
+        const status = err instanceof TtsError ? err.status : 502;
+        audit(owner.username, "tts.error", { status }, "error");
+        return fail((err as Error).message, status >= 400 && status < 600 ? status : 502);
+      }
     }
 
     if (path === "/api/conversations" && req.method === "GET") return json(listConversations());

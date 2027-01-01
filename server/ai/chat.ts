@@ -7,9 +7,13 @@ import { onlineDesktop } from "../devices/hub.ts";
 import { screenContextText } from "../screen.ts";
 import { analysisPrompt, needsAnalysis, systemPrompt, timeNote } from "./persona.ts";
 import { complete, providerInfo, streamChat, type ChatMessage } from "./provider.ts";
+import { replyLanguage, type ReplyLang } from "../language.ts";
+import { runSettingsCommand } from "../settings-commands.ts";
+import { findSettingDef, formatSettingValue, parseSettingValue, settingNeedsConfirmation } from "../settings-registry.ts";
 
 export type TurnEvent =
-  | { type: "meta"; conversationId: string; messageId: string }
+  | { type: "meta"; conversationId: string; messageId: string; lang: ReplyLang }
+  | { type: "lang"; lang: ReplyLang }
   | { type: "state"; state: "thinking" | "executing" | "analysing" }
   | { type: "token"; text: string }
   | { type: "tool"; name: string; ok: boolean; summary: string; data?: unknown }
@@ -59,7 +63,8 @@ async function* turnBody(input: {
   const conversationId = input.conversationId;
   appendMessage(conversationId, "user", input.text);
   const assistantId = appendMessage(conversationId, "assistant", "", { streaming: true });
-  yield { type: "meta", conversationId, messageId: assistantId };
+  const turnLang = replyLanguage(settings, input.text);
+  yield { type: "meta", conversationId, messageId: assistantId, lang: turnLang };
 
   const stopped = input.stopped;
   const finishStopped = (textSoFar: string) => {
@@ -75,6 +80,21 @@ async function* turnBody(input: {
     return;
   }
 
+  // A spoken settings command changes the real settings store before the model
+  // is asked anything. It works with no model connected and is not passed to
+  // the model, so the model cannot misread or skip it.
+  const settingsCommand = await runSettingsCommand(input.text);
+  if (settingsCommand) {
+    const tools = [{ name: "change_setting", ok: settingsCommand.ok, summary: settingsCommand.summary }];
+    yield { type: "tool", name: "change_setting", ok: settingsCommand.ok, summary: settingsCommand.summary };
+    yield { type: "lang", lang: settingsCommand.lang };
+    yield { type: "token", text: settingsCommand.reply };
+    audit("aeli", "chat.settings", { ok: settingsCommand.ok, summary: settingsCommand.summary }, settingsCommand.ok ? "ok" : "error");
+    updateMessage(assistantId, settingsCommand.reply, { tools });
+    yield { type: "done", messageId: assistantId, text: settingsCommand.reply };
+    return;
+  }
+
   if (!info.configured) {
     yield* offlineTurn(conversationId, assistantId, input.text);
     return;
@@ -83,7 +103,7 @@ async function* turnBody(input: {
   // A long history makes every answer slower, because the model reads all of it
   // first. Ten turns and a length cap keep the wait short.
   const history: ChatMessage[] = [
-    { role: "system", content: systemPrompt(settings) },
+    { role: "system", content: systemPrompt(settings, input.text) },
     ...recentMessages(conversationId, 10)
       .filter((m) => m.role === "user" || m.role === "assistant")
       .filter((m) => m.id !== assistantId && m.content.trim().length > 0)
@@ -207,6 +227,22 @@ async function* turnBody(input: {
         history.push({ role: "tool", tool_call_id: call.id, content: "Waiting for the owner to confirm. Do not claim it executed." });
         needsStop = true;
         continue;
+      }
+
+      // Some settings need the owner's explicit yes: screen awareness on,
+      // startup with Windows and the access switches.
+      if (call.name === "change_setting") {
+        const settingDef = findSettingDef(String(args.setting ?? ""));
+        const parsed = settingDef ? parseSettingValue(settingDef, args.value) : null;
+        if (settingDef && parsed?.ok && settingNeedsConfirmation(settingDef, parsed.value)) {
+          const shown = formatSettingValue(settingDef, parsed.value);
+          const summary = `${settingDef.label}: ${shown}`;
+          const pending = addPending(call.name, args, summary, "sensitive");
+          yield { type: "confirm", action: { id: pending.id, tool: pending.tool, summary: pending.summary, args: pending.args } };
+          history.push({ role: "tool", tool_call_id: call.id, content: "Waiting for the owner to confirm. Do not claim it changed." });
+          needsStop = true;
+          continue;
+        }
       }
 
       if (stopped.aborted) {

@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import Panel from "../components/Panel.tsx";
-import { listVoices, pickVoice, speak, stopSpeaking, synthSupported } from "../lib/voice.ts";
-import { patch, post } from "../lib/api.ts";
+import { listLocalVoices, synthSupported } from "../lib/voice.ts";
+import { speakAnswer, stopAllSpeech, type ReplyLang } from "../lib/tts.ts";
+import { api, patch, post } from "../lib/api.ts";
 import { micCapture, type CaptureInfo } from "../lib/audio.ts";
-import type { Provider, Settings } from "../types.ts";
+import type { ElevenVoice, Provider, Settings, TtsInfo } from "../types.ts";
 
 interface Props {
   settings: Settings;
   provider: Provider;
+  tts: TtsInfo;
   desktopOnline: boolean;
   pipSupported: boolean;
+  /** Section id to scroll to when a voice command opened this panel. */
+  focusSection?: string | null;
   poppedOut: boolean;
   onPopOut: () => void;
   onClearScreen: () => void;
@@ -22,8 +26,10 @@ interface Props {
 export default function SettingsPanel({
   settings,
   provider,
+  tts,
   desktopOnline,
   pipSupported,
+  focusSection,
   poppedOut,
   onPopOut,
   onClearScreen,
@@ -32,7 +38,10 @@ export default function SettingsPanel({
   onSignOut,
   toast,
 }: Props) {
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [enVoices, setEnVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [hiVoices, setHiVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [elevenVoices, setElevenVoices] = useState<ElevenVoice[]>([]);
+  const [voiceError, setVoiceError] = useState("");
   const [busy, setBusy] = useState(false);
   const [capture, setCapture] = useState<CaptureInfo>(micCapture.captureInfo);
 
@@ -42,13 +51,40 @@ export default function SettingsPanel({
   }, []);
 
   useEffect(() => {
-    const load = () => setVoices(listVoices());
+    const load = () => {
+      setEnVoices(listLocalVoices("en"));
+      setHiVoices(listLocalVoices("hi"));
+    };
     load();
     if (synthSupported()) window.speechSynthesis.addEventListener("voiceschanged", load);
     return () => {
       if (synthSupported()) window.speechSynthesis.removeEventListener("voiceschanged", load);
     };
   }, []);
+
+  // Real voices from the owner's ElevenLabs account, when a key is set.
+  useEffect(() => {
+    if (!tts.configured) return;
+    let alive = true;
+    api<{ voices: ElevenVoice[] }>("/api/tts/voices")
+      .then((res) => {
+        if (alive) setElevenVoices(res.voices ?? []);
+      })
+      .catch((err) => {
+        if (alive) setVoiceError((err as Error).message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tts.configured]);
+
+  useEffect(() => {
+    if (!focusSection) return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(focusSection)?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusSection]);
 
   const update = async (data: Partial<Settings>) => {
     setBusy(true);
@@ -63,13 +99,31 @@ export default function SettingsPanel({
   };
 
   const test = () => {
-    speak({
-      text: "AELI online. Voice check complete.",
-      voiceName: settings.voiceName || pickVoice("")?.name || "",
-      rate: settings.voiceRate,
-      pitch: settings.voicePitch,
-    });
+    const lang: ReplyLang = settings.languageMode === "hindi" ? "hi" : settings.languageMode === "hinglish" ? "hi-en" : "en";
+    const text =
+      lang === "hi"
+        ? "एली ऑनलाइन है। आवाज़ की जाँच पूरी हुई।"
+        : lang === "hi-en"
+          ? "AELI online hai. Voice check complete."
+          : "AELI online. Voice check complete.";
+    void speakAnswer({ text, lang, settings, tts });
   };
+
+  const resetVoice = () =>
+    update({
+      languageMode: "english",
+      englishVoice: "",
+      hindiVoice: "",
+      ttsProvider: "auto",
+      voiceName: "",
+      hindiVoiceName: "",
+      voiceRate: 1,
+      voicePitch: 1.02,
+      voiceVolume: 1,
+      voiceStability: 0.5,
+      voiceSimilarity: 0.75,
+      voiceCaptions: false,
+    });
 
   const exportData = async () => {
     const res = await fetch("/api/export", { headers: { Authorization: `Bearer ${localStorage.getItem("aeli.token") ?? ""}` } });
@@ -122,20 +176,160 @@ export default function SettingsPanel({
         </div>
       </div>
 
-      <div className="section">
-        <span className="section-title">Voice</span>
+      <div className="section" id="language-voice">
+        <span className="section-title">Language &amp; Voice</span>
         <div className="field">
-          <label>Voice</label>
+          <label>Conversation language</label>
+          <select
+            value={settings.languageMode}
+            onChange={(e) => update({ languageMode: e.target.value as Settings["languageMode"] })}
+          >
+            <option value="english">English only</option>
+            <option value="hindi">Hindi only</option>
+            <option value="auto">Automatic — match my language</option>
+            <option value="hinglish">Hinglish-friendly</option>
+          </select>
+          <span className="hint">
+            You can change this by voice too: “switch to Hindi”, “English mein baat karo”, “reply in Hinglish”, “use English by
+            default”. In Automatic mode AELI answers in the language of your last sentence. Hindi uses Devanagari script; Hinglish
+            uses Latin script.
+          </span>
+        </div>
+
+        <div className={`banner ${tts.configured ? "info" : ""}`}>
+          {tts.configured
+            ? `ElevenLabs voice is ready (model ${tts.model}). The key stays on the server and is never sent to the browser.`
+            : "ElevenLabs is not set up. Add ELEVENLABS_API_KEY to .env and restart AELI. Until then AELI uses your computer voices."}
+        </div>
+
+        {tts.configured && (
+          <>
+            <div className="field">
+              <label>Voice provider</label>
+              <select
+                value={settings.ttsProvider}
+                onChange={(e) => update({ ttsProvider: e.target.value as Settings["ttsProvider"] })}
+              >
+                <option value="auto">Automatic — ElevenLabs, with computer voices as fallback</option>
+                <option value="elevenlabs">ElevenLabs</option>
+                <option value="local">Computer voices only</option>
+              </select>
+            </div>
+            <div className="row">
+              <div className="field" style={{ flex: 1 }}>
+                <label>English voice (ElevenLabs)</label>
+                <select value={settings.englishVoice} onChange={(e) => update({ englishVoice: e.target.value })}>
+                  <option value="">Automatic — best English voice in the account</option>
+                  {elevenVoices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                      {v.labels.accent ? ` — ${v.labels.accent}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label>Hindi voice (ElevenLabs)</label>
+                <select value={settings.hindiVoice} onChange={(e) => update({ hindiVoice: e.target.value })}>
+                  <option value="">Automatic — best Hindi voice in the account</option>
+                  {elevenVoices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                      {v.labels.accent ? ` — ${v.labels.accent}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {voiceError && <span className="hint">Could not load the ElevenLabs voices: {voiceError}</span>}
+            {!voiceError &&
+              elevenVoices.length > 0 &&
+              !elevenVoices.some(
+                (v) => v.languages.includes("hi") || (v.labels.language ?? "").toLowerCase().includes("hindi"),
+              ) && (
+                <span className="hint">
+                  No voice in this account lists Hindi. AELI still sends Hindi text to the multilingual model, and the chosen voice
+                  reads it.
+                </span>
+              )}
+            <div className="row">
+              <div className="field" style={{ flex: 1 }}>
+                <label>Stability {Math.round(settings.voiceStability * 100)}%</label>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.voiceStability}
+                  onChange={(e) => update({ voiceStability: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field" style={{ flex: 1 }}>
+                <label>Similarity {Math.round(settings.voiceSimilarity * 100)}%</label>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.voiceSimilarity}
+                  onChange={(e) => update({ voiceSimilarity: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        <div className="field">
+          <label>Local English voice (computer)</label>
           <select value={settings.voiceName} onChange={(e) => update({ voiceName: e.target.value })}>
-            <option value="">Automatic — best soft feminine voice</option>
-            {voices.map((v) => (
+            <option value="">Automatic — best soft voice</option>
+            {enVoices.map((v) => (
               <option key={v.name} value={v.name}>
                 {v.name} ({v.lang})
               </option>
             ))}
           </select>
-          <span className="hint">Voices come from your operating system. AELI prefers a soft feminine voice automatically.</span>
+          <span className="hint">Used when ElevenLabs is off, or as the fallback when it cannot be reached.</span>
         </div>
+        <div className="field">
+          <label>Local Hindi voice (computer)</label>
+          <select value={settings.hindiVoiceName} onChange={(e) => update({ hindiVoiceName: e.target.value })}>
+            <option value="">Automatic — best Hindi voice</option>
+            {hiVoices.map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
+          <span className="hint">
+            {hiVoices.length
+              ? "Used for Hindi replies when ElevenLabs is off."
+              : "This computer reports no Hindi system voice. Hindi replies need ElevenLabs, or add a Hindi speech voice in Windows settings."}
+          </span>
+        </div>
+        <div className="field">
+          <label>Voice volume {Math.round(settings.voiceVolume * 100)}%</label>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.voiceVolume}
+            onChange={(e) => update({ voiceVolume: Number(e.target.value) })}
+          />
+        </div>
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <button className="btn" onClick={() => void resetVoice()} disabled={busy}>
+            Reset language and voice
+          </button>
+        </div>
+        <span className="hint">
+          Voice commands: “speak slower”, “make your voice quieter”, “turn captions off”, “turn off the wake word”.
+        </span>
+      </div>
+
+      <div className="section">
+        <span className="section-title">Voice output</span>
         <div className="row">
           <div className="field" style={{ flex: 1 }}>
             <label>Speed {settings.voiceRate.toFixed(2)}×</label>
@@ -164,7 +358,7 @@ export default function SettingsPanel({
           <button className="btn" onClick={test}>
             Test voice
           </button>
-          <button className="btn" onClick={stopSpeaking}>
+          <button className="btn" onClick={stopAllSpeech}>
             Stop speaking
           </button>
         </div>

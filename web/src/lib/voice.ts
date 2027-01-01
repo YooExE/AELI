@@ -102,6 +102,15 @@ const NAME_ALIASES = [
   "alee",
   "aley",
   "aili",
+  // Hindi speech recognition writes the name in Devanagari.
+  "एली",
+  "ऐली",
+  "आयली",
+  "एेली",
+  "एलि",
+  "ऐलि",
+  "अेली",
+  "अली",
 ];
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -146,6 +155,8 @@ export class VoiceEngine {
   private wakeWord = "aeli";
   private wakePattern: RegExp = buildWakePattern("aeli");
   private requireWake = false;
+  /** BCP-47 language for the speech recogniser. Empty keeps the browser default. */
+  private locale = "";
   /**
    * Waking state in wake-word mode. Asleep means only the wake word is used.
    * Awake means every finished sentence is a request, like a live conversation.
@@ -189,6 +200,35 @@ export class VoiceEngine {
   setWakeWord(word: string): void {
     this.wakeWord = (word || "aeli").trim().toLowerCase();
     this.wakePattern = buildWakePattern(this.wakeWord);
+  }
+
+  /**
+   * Set the recognition language: "hi-IN" for Hindi, "en-IN" for English and
+   * Hinglish. A running session is restarted, so the change applies at once.
+   */
+  setLocale(locale: string): void {
+    const next = (locale || "").trim();
+    if (next === this.locale) return;
+    this.locale = next;
+    if (this.rec) {
+      // The running session keeps its own lang, so update it before restarting.
+      this.rec.lang = next || this.defaultLocale();
+      if (this.shouldListen) {
+        this.intentionalRestart = true;
+        this.restartRecognition();
+      }
+    }
+  }
+
+  /** English by default. A Hindi browser keeps Hindi. */
+  private defaultLocale(): string {
+    const browserLocale = (navigator.language || "en-US").toLowerCase();
+    if (browserLocale.startsWith("hi")) return "hi-IN";
+    return browserLocale.startsWith("en") ? navigator.language : "en-US";
+  }
+
+  getLocale(): string {
+    return this.locale;
   }
 
   /** Return the spoken command after the wake word, or null when it is absent. */
@@ -259,7 +299,7 @@ export class VoiceEngine {
       .replace(/\s+/g, " ")
       .trim();
     if (!clean || clean.split(" ").length > 4) return false;
-    return /^(?:hey |ok |okay )?(?:aeli |aylee |ellie )?(?:please )?(?:stop(?: speaking| talking| it| now)?|be quiet|silence|shut up|wait|hold on|cancel that|never mind)$/.test(
+    return /^(?:hey |ok |okay )?(?:aeli |aylee |ellie )?(?:please )?(?:stop(?: speaking| talking| it| now)?|be quiet|silence|shut up|wait|hold on|cancel that|never mind|ruko|ruk|chup(?: raho)?|bas|रुको|चुप|बस)$/.test(
       clean,
     );
   }
@@ -272,7 +312,7 @@ export class VoiceEngine {
       .replace(/\s+/g, " ")
       .trim();
     if (!clean || clean.split(" ").length > 6) return false;
-    return /^(?:hey |ok |okay )?(?:aeli |aylee |ellie )?(?:please )?(?:stop listening(?: to me| now)?|stop listen|stop it|stop|go to sleep|sleep(?: now)?|goodbye|bye|bye bye|that'?s all|thats all|we'?re done|were done|shut down(?: now)?|shut up)(?: now| please)?$/.test(
+    return /^(?:hey |ok |okay )?(?:aeli |aylee |ellie )?(?:please )?(?:stop listening(?: to me| now)?|stop listen|stop it|stop|go to sleep|sleep(?: now)?|goodbye|bye|bye bye|that'?s all|thats all|we'?re done|were done|shut down(?: now)?|shut up|so jao|so jao ab|सो जाओ|सुनना बंद करो)(?: now| please)?$/.test(
       clean.replace(/^(?:hey |ok |okay )?(?:aeli |aylee |ellie |ailey )?/, ""),
     );
   }
@@ -384,10 +424,10 @@ export class VoiceEngine {
     }
 
     const rec = new Ctor();
-    // The wake word is English. A browser set to another language would return
-    // words that AELI cannot match, so fall back to English.
-    const locale = (navigator.language || "en-US").toLowerCase();
-    rec.lang = locale.startsWith("en") ? navigator.language : "en-US";
+    // The wake word is English unless the owner uses Hindi. A browser set to
+    // another language would return words that AELI cannot match, so fall back
+    // to English.
+    rec.lang = this.locale || this.defaultLocale();
     rec.continuous = this.continuous;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -606,7 +646,7 @@ export class VoiceEngine {
 }
 
 /** Choose a soft feminine voice when one is available. */
-export function pickVoice(preferredName: string): SpeechSynthesisVoice | null {
+export function pickVoice(preferredName: string, lang: "en" | "hi" = "en"): SpeechSynthesisVoice | null {
   if (!synthSupported()) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices.length) return null;
@@ -614,18 +654,22 @@ export function pickVoice(preferredName: string): SpeechSynthesisVoice | null {
     const exact = voices.find((v) => v.name === preferredName);
     if (exact) return exact;
   }
+  const prefix = lang === "hi" ? "hi" : "en";
+  const inLanguage = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+  if (!inLanguage.length) return null;
   const score = (v: SpeechSynthesisVoice): number => {
     const name = v.name.toLowerCase();
     let s = 0;
-    if (/female|aria|jenny|zira|samantha|ava|serena|karen|moira|tessa|sonia|libby|natasha|emma|olivia|amelie|amala|neerja|swara|heera/.test(name)) s += 10;
+    if (/female|aria|jenny|zira|samantha|ava|serena|karen|moira|tessa|sonia|libby|natasha|emma|olivia|amelie|amala|neerja|swara|heera|kalpana|lekha/.test(name)) s += 10;
     if (name.includes("google us english")) s += 6;
     if (name.includes("google uk english female")) s += 8;
     if (/male|david|mark|george|daniel|ryan|guy|alex|fred|tom/.test(name)) s -= 8;
-    if (v.lang.toLowerCase().startsWith("en")) s += 4;
+    if (v.lang.toLowerCase().startsWith(prefix)) s += 4;
+    if (v.lang.toLowerCase() === (prefix === "hi" ? "hi-in" : "en-in")) s += 2;
     if (v.localService) s += 1;
     return s;
   };
-  return [...voices].sort((a, b) => score(b) - score(a))[0] ?? null;
+  return [...inLanguage].sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
 export function listVoices(): SpeechSynthesisVoice[] {
@@ -633,11 +677,22 @@ export function listVoices(): SpeechSynthesisVoice[] {
   return window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("en"));
 }
 
+/** Local system voices for one language. */
+export function listLocalVoices(lang: "en" | "hi" = "en"): SpeechSynthesisVoice[] {
+  if (!synthSupported()) return [];
+  const prefix = lang === "hi" ? "hi" : "en";
+  return window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith(prefix));
+}
+
 export interface SpeakOptions {
   text: string;
   voiceName: string;
   rate: number;
   pitch: number;
+  /** 0 to 1. Default 1. */
+  volume?: number;
+  /** Which system voice language to prefer. Default "en". */
+  lang?: "en" | "hi";
   onStart?: () => void;
   onEnd?: () => void;
   /** Called with the character position of each word as it is spoken. */
@@ -680,10 +735,11 @@ function speakText(options: SpeakOptions): void {
     return;
   }
   const utterance = new SpeechSynthesisUtterance(clean);
-  const voice = pickVoice(options.voiceName);
+  const voice = pickVoice(options.voiceName, options.lang ?? "en");
   if (voice) utterance.voice = voice;
   utterance.rate = Math.min(2, Math.max(0.5, options.rate));
   utterance.pitch = Math.min(2, Math.max(0.5, options.pitch));
+  utterance.volume = Math.min(1, Math.max(0, options.volume ?? 1));
   utterance.onstart = () => options.onStart?.();
   utterance.onboundary = (event) => {
     if (event.name === "word" || !event.name) options.onBoundary?.(event.charIndex);
